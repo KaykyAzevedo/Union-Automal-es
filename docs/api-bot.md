@@ -26,6 +26,10 @@ chamado pendente vira `done`. O botão **Marcar postado** do Estoque e os botõe
 **Feed postado** / **Stories postado** do Editor chamam a mesma função (com a sessão do
 painel, origem `painel`).
 
+`POST /api/instagram/publicar/{id}/feed` e `.../story`, quando a Graph API confirma a
+publicação, fazem o mesmo e ainda guardam `ig_media_id` e `permalink`. Não chame
+`/postado` de novo depois de um 200: já ficou marcado. Se a publicação falhar, nada é marcado.
+
 O mesmo tipo no mesmo dia (fuso America/Sao_Paulo) não duplica o histórico: a resposta
 vem com `"repetido": true`. Feed e Stories no mesmo dia são dois registros.
 
@@ -42,7 +46,10 @@ Settings → Environment Variables → Production, depois **Redeploy**.
 
 | Variável | Valor |
 |---|---|
-| `BOT_API_TOKEN` | Texto aleatório com 16+ caracteres. **Não** pode ser igual a `APP_PASSWORD`, `STAFF_PASSWORD` nem `CRON_SECRET`. |
+| `BOT_API_TOKEN` | Texto aleatório com 16+ caracteres. **Não** pode ser igual a `APP_PASSWORD`, `STAFF_PASSWORD` nem `CRON_SECRET`. Também assina a URL da imagem que o Instagram baixa (HMAC, 15 min). |
+| `IG_ACCESS_TOKEN` | Token de usuário do sistema (não expira) com `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments` e `instagram_manage_messages`. Já está na Vercel. **Não** colocar no git, em log nem na resposta. |
+| `IG_USER_ID` | `17841406120669026` (a conta @union_veiculos). |
+| `IG_GRAPH_VERSION` | Opcional. Padrão `v21.0`. A base é `https://graph.facebook.com/{versão}`. |
 
 Gerar localmente (não cole o resultado no git):
 
@@ -50,7 +57,7 @@ Gerar localmente (não cole o resultado no git):
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Sem a variável, a API responde `503`. Token errado: `401` com `{"detail":"não autorizado"}`.
+Sem `BOT_API_TOKEN`, a API responde `503`. Token errado: `401` com `{"detail":"não autorizado"}`.
 O token só vai no header. Na query string ele é ignorado.
 
 ```bash
@@ -126,6 +133,82 @@ Resposta `200`:
 ```
 
 `404` carro inexistente. `400` tipo ou data inválidos.
+
+### Publicar no Instagram
+
+Publica de verdade no @union_veiculos pela Graph API e, no sucesso, marca o postado
+(feed ou story) com `ig_media_id`, `permalink` e a data. O botão verde do painel acompanha.
+
+A imagem é a arte do editor, convertida para JPEG (a API só aceita JPEG em URL pública).
+Feed: 1080×1350 (entre 4:5 e 1,91:1). Story: 1080×1920 (9:16). Até 4,5 MB, que é o teto
+da Vercel e cabe no limite de 8 MB do Instagram. A URL leva um HMAC (chave = `BOT_API_TOKEN`)
+e expira em 15 minutos. Quem baixa é o servidor da Meta, sem o Bearer. Não compartilhe essa
+URL: ela não tem o token, mas quem a tem nesse intervalo vê a arte.
+
+Limites da API, para não contar com o que ela não faz:
+
+- Story sai sem figurinha, música e link.
+- Carrossel: no máximo 10 imagens. Uma foto só vira post único, não carrossel.
+- 50 publicações em 24 horas (feed, carrossel e story contam). A rota consulta
+  `content_publishing_limit` antes e responde `429` se a cota acabou.
+- Sem `?simular=true` a rota **publica**. Use `simular=true` no preview para ver as URLs
+  e a legenda sem criar container e sem marcar postado. A simulação pode ler a cota
+  (é um GET). Não chama `media` nem `media_publish`.
+
+```bash
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/instagram/status
+
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  "https://union-automal-es.vercel.app/api/instagram/publicar/12/feed?simular=true"
+
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"legenda":"texto opcional","fotos":[0,3,4]}' \
+  https://union-automal-es.vercel.app/api/instagram/publicar/12/feed
+
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/instagram/publicar/12/story
+```
+
+`GET /api/instagram/status` não devolve o token. `configurado` diz se `IG_ACCESS_TOKEN` e
+`IG_USER_ID` estão preenchidos. `username` é a conta conectada. `cota` é
+`{usados, limite, janela_segundos}`. Se a leitura falhar, `erro` traz a mensagem da Graph
+API (também sem o token) e `username` fica `null`.
+
+Body opcional do feed: `legenda` (até 2200 caracteres; sem ela vale a legenda do editor),
+`fotos` (índices 0-based, a mesma ordem do encarte; sem ela, as primeiras fotos do site,
+no máximo 10 — a resposta vem com `"cortado": true` quando o anúncio tinha mais),
+`preco` (reais inteiros, só na arte e na legenda gerada) e `adj_cover` (`z,cx,cy`, o
+enquadramento da capa). O story aceita `fotos` com exatamente 2 índices (sem eles, a
+principal e o interior automáticos), `preco`, `adj_top` e `adj_int`.
+
+`200`:
+
+```json
+{"ok": true, "simulado": false, "carro_id": 12, "tipo": "feed", "formato": "carrossel",
+ "itens": 3, "fotos": [0, 3, 4], "cortado": false,
+ "ig_media_id": "17890000000000001", "permalink": "https://www.instagram.com/p/AbC/",
+ "postado": true, "data": "2026-11-28T21:10:00-03:00", "origem": "api", "id": 9}
+```
+
+`formato` é `imagem` (1 foto), `carrossel` (2 a 10) ou `story`. Com `?simular=true` a
+resposta traz `simulado: true`, `postado: false`, `imagens` (as URLs assinadas) e `legenda`,
+e não traz `ig_media_id`.
+
+`?forcar=true` publica de novo mesmo que aquele tipo já esteja marcado. Sem isso, a rota
+responde `409` (`feed já postado` ou `story já postado`) e não chama a Graph API. O feed
+do registro inicial (postado sem histórico) também conta como já postado. O story não:
+o registro inicial não publicou story.
+
+`422` anúncio sem foto. `400` índice, legenda ou ajuste inválido. `503` falta
+`IG_ACCESS_TOKEN`, `IG_USER_ID` ou o `BOT_API_TOKEN` (este último também é a chave do HMAC).
+`429` cota esgotada. `502` a Graph API recusou. `504` a mídia não ficou pronta a tempo
+(nada foi publicado; pode tentar de novo). `404` carro inexistente.
+
+O painel tem os mesmos POST em `/instagram/publicar/{id}/feed` e `.../story` (sessão de
+admin, não o Bearer). Os botões **Publicar no Feed** e **Publicar Story** pedem confirmação
+antes de chamar.
 
 ### Queda de preço: dois status
 
@@ -260,7 +343,8 @@ curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
 ```
 
 Não há ZIP de lote: a soma dos Stories estoura o limite. O bot percorre a fila e baixa um
-por um. Baixar estes arquivos **não** marca o carro como postado — chame `POST .../postado`
-depois que o Instagram confirmar.
+por um. Baixar estes arquivos **não** marca o carro como postado. Quem publica pela rota
+`/api/instagram/publicar` não precisa chamar `/postado` depois: o 200 já marcou. Quem posta
+na mão chama `POST .../postado` depois que o Instagram confirmar.
 
 `price` (reais inteiros, ex. `125900`) só muda a arte e a legenda daquela resposta. Não grava no banco.

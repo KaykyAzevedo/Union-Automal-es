@@ -66,7 +66,9 @@ def all_routes():
 
 
 def staff_allowed(path):
-    return path in STAFF_ALLOWED or path.startswith(("/equipe/", "/static/", "/cron/"))
+    # /api/instagram/midia/ é pública (a Meta baixa o JPEG). O HMAC é que autoriza.
+    return path in STAFF_ALLOWED or path.startswith(
+        ("/equipe/", "/static/", "/cron/", "/api/instagram/midia/"))
 
 
 FORBIDDEN = [(m, p) for m, p in all_routes() if not staff_allowed(p)]

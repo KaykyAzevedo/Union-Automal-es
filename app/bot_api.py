@@ -1,6 +1,8 @@
 """API do bot (token próprio, sem sessão do painel).
 
-Rotas sob /api/fila, /api/carros/, /api/alertas-preco/ e /api/vendidos/.
+Rotas sob /api/fila, /api/carros/, /api/alertas-preco/, /api/vendidos/ e
+/api/instagram/ (publicar e status). O JPEG em /api/instagram/midia/ fica de fora:
+a Meta baixa sem Bearer, e a URL vai assinada.
 O middleware de login deixa essas rotas passarem; quem autoriza é o
 `Authorization: Bearer <BOT_API_TOKEN>`. O token não abre o painel e o cookie
 de sessão não abre a API. CRON_SECRET, APP_PASSWORD e STAFF_PASSWORD não servem.
@@ -25,9 +27,10 @@ VERCEL_BODY_LIMIT = 4_500_000
 router = APIRouter()
 
 
-_BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia")
+_BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia", "/api/instagram/status")
 _BOT_PREFIXES = ("/api/fila/", "/api/pacote-stories/", "/api/stories-do-dia/",
-                 "/api/carros/", "/api/alertas-preco/", "/api/vendidos/")
+                 "/api/carros/", "/api/alertas-preco/", "/api/vendidos/",
+                 "/api/instagram/publicar/")
 
 
 def is_bot_api(path: str) -> bool:

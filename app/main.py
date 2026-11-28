@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -393,6 +393,22 @@ def car_mark_posted(request: Request, car_id: int, tipo: str = Form("feed"),
     return RedirectResponse(_posted_next(car_id, next), status_code=303)
 
 
+from .ig_api import PublicarIn, run_publish  # noqa: E402
+
+
+@app.post("/instagram/publicar/{car_id}/feed")
+def instagram_publicar_feed(car_id: int, request: Request, forcar: bool = False, simular: bool = False,
+                            body: PublicarIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    """O mesmo publicar do bot, com a sessão do painel. Confirmação fica no botão."""
+    return run_publish(conn, request, car_id, "feed", body, origin="painel", forcar=forcar, simular=simular)
+
+
+@app.post("/instagram/publicar/{car_id}/story")
+def instagram_publicar_story(car_id: int, request: Request, forcar: bool = False, simular: bool = False,
+                             body: PublicarIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    return run_publish(conn, request, car_id, "story", body, origin="painel", forcar=forcar, simular=simular)
+
+
 def _price_flag_response(request: Request, conn, alert_id: int, which: str):
     """Marca um status do alerta. Some da lista quando os dois estão feitos."""
     if bot_service.mark_price_flag(conn, alert_id, which) is None:
@@ -735,5 +751,7 @@ def cron_daily(request: Request):
 
 
 from .bot_api import router as bot_router  # noqa: E402
+from .ig_api import router as ig_router  # noqa: E402
 
 app.include_router(bot_router)
+app.include_router(ig_router)

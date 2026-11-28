@@ -174,6 +174,45 @@ def mark_car_posted(conn, car_id: int, kind: str, when: datetime | None = None,
     return _post_dict(row, repetido=False, chamado_concluido=closed)
 
 
+def record_ig_post(conn, car_id: int, kind: str, media_id: str, permalink: str | None,
+                   origin: str = "api") -> dict | None:
+    """Grava o post feito pela Graph API e liga o mesmo status Postado do painel.
+
+    Sempre insere uma linha nova (o `forcar=true` da publicação pode repetir o dia).
+    O botão manual continua sem duplicar o mesmo tipo no mesmo dia.
+    """
+    if kind not in KINDS or origin not in ORIGINS:
+        raise PostError("tipo ou origem inválidos")
+    if not media_id or len(media_id) > 64 or any(ch.isspace() for ch in media_id):
+        raise PostError("ig_media_id inválido")
+    if permalink is not None and (not permalink.startswith("https://") or len(permalink) > 500):
+        permalink = None
+    if not valid_id(car_id):
+        return None
+    from .queries import get_car
+
+    car = get_car(conn, car_id)
+    if car is None:
+        return None
+    when = db.now()
+    when_iso = db.to_iso(when)
+    closed = _ensure_posted(conn, car, when_iso)
+    cur = conn.execute(
+        "INSERT INTO car_posts (car_id, kind, posted_at, origin, ig_media_id, permalink) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (car_id, kind, when_iso, origin, media_id, permalink),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT id, car_id, kind, posted_at, origin, ig_media_id, permalink FROM car_posts WHERE id = ?",
+        (cur.lastrowid,),
+    ).fetchone()
+    body = _post_dict(row, repetido=False, chamado_concluido=closed)
+    body["ig_media_id"] = row["ig_media_id"]
+    body["permalink"] = row["permalink"]
+    return body
+
+
 def kind_times(conn, car_id: int) -> dict:
     """Último instante de cada tipo (`feed` e `story`), ou None se esse tipo nunca foi gravado."""
     found: dict[str, datetime | None] = {"feed": None, "story": None}
@@ -197,12 +236,28 @@ def post_marks(conn, car) -> dict:
     times = kind_times(conn, car.id)
     feed_at, story_at = times["feed"], times["story"]
     legacy_feed = bool(car.posted) and feed_at is None and story_at is None
+    links = {"feed": None, "story": None}
+    media = {"feed": None, "story": None}
+    rows = conn.execute(
+        "SELECT kind, permalink, ig_media_id FROM car_posts WHERE car_id = ? "
+        "ORDER BY posted_at DESC, id DESC",
+        (car.id,),
+    )
+    for row in rows:
+        slot = row["kind"]
+        if slot in links and links[slot] is None:
+            links[slot] = row["permalink"]
+            media[slot] = row["ig_media_id"]
     return {
         "feed_marked": feed_at is not None or legacy_feed,
         "story_marked": story_at is not None,
         "feed_at": feed_at,
         "story_at": story_at,
         "legacy_feed": legacy_feed,
+        "feed_permalink": links["feed"],
+        "story_permalink": links["story"],
+        "feed_media_id": media["feed"],
+        "story_media_id": media["story"],
     }
 
 

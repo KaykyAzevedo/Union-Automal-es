@@ -151,6 +151,10 @@
           <button type="button" class="btn btn-primary btn-lg" id="share-btn" hidden>📲 Salvar / Compartilhar fotos</button>
           <button type="button" class="btn btn-primary" id="zip-btn">⬇ Baixar ZIP</button>
         </div>
+        <div class="post-actions-row">
+          <button type="button" class="btn btn-accent" id="ig-feed-btn">Publicar no Feed</button>
+        </div>
+        <p class="muted small ig-note">Publica de verdade no @union_veiculos. O carrossel leva no máximo 10 fotos (as primeiras desta seleção) e a legenda abaixo.</p>
         <p class="zip-status" id="zip-status" role="status" aria-live="polite"></p>
       </div>
 
@@ -185,7 +189,9 @@
         <div class="story-actions">
           <button type="button" class="btn btn-primary" id="story-share" hidden disabled>📲 Salvar / Compartilhar Stories</button>
           <button type="button" class="btn btn-primary" id="story-dl" disabled>⬇ Baixar Stories</button>
+          <button type="button" class="btn btn-accent" id="ig-story-btn">Publicar Story</button>
         </div>
+        <p class="muted small ig-note">Publica de verdade no @union_veiculos, com a foto de cima e a do interior. Pela API o story sai sem figurinha, música ou link.</p>
         <p class="zip-status" id="story-status" role="status" aria-live="polite"></p>
       </div>
 
@@ -203,6 +209,7 @@
         <textarea id="caption" class="caption" rows="22" spellcheck="false">{{ sel.caption or '' }}</textarea>
       </div>
 
+      <script src="/static/ig-publish.js"></script>
       <script>
         window.ENCARTE = {
           carId: {{ sel_id | tojson }},
@@ -665,6 +672,24 @@
     zipStatus.textContent = text;
     zipStatus.className = 'zip-status' + (kind ? ' is-' + kind : '');
   }
+  var igFeedBtn = document.getElementById('ig-feed-btn');
+  if (igFeedBtn) igFeedBtn.addEventListener('click', function () {
+    if (!window.unionPublishIg) { zipState('Não foi possível carregar a publicação.', 'error'); return; }
+    var customPrice = postPrice !== null && postPrice !== cfg.sitePrice;
+    window.unionPublishIg({
+      url: '/instagram/publicar/' + cfg.carId + '/feed',
+      kind: 'feed',
+      button: igFeedBtn,
+      statusEl: zipStatus,
+      note: chosen.length > 10 ? 'O carrossel leva no máximo 10 imagens (as 10 primeiras).' : '',
+      body: {
+        fotos: chosen.slice(0, 10),
+        legenda: captionEl.value,
+        preco: customPrice ? String(postPrice) : null,
+        adj_cover: adjCover
+      }
+    });
+  });
   function baseName() { return slugify(cfg.zipParts || []) || ('encarte-' + cfg.carId); }
   function failMsg(err, what) {
     return err && err.slide !== undefined
@@ -1242,6 +1267,23 @@
       });
     });
     document.getElementById('story-retry').addEventListener('click', function () { load(true); });
+    var igStoryBtn = document.getElementById('ig-story-btn');
+    if (igStoryBtn) igStoryBtn.addEventListener('click', function () {
+      if (!window.unionPublishIg) { status('Não foi possível carregar a publicação.', 'error'); return; }
+      var customPrice = postPrice !== null && postPrice !== cfg.sitePrice;
+      window.unionPublishIg({
+        url: '/instagram/publicar/' + cfg.carId + '/story',
+        kind: 'story',
+        button: igStoryBtn,
+        statusEl: document.getElementById('story-status'),
+        body: {
+          fotos: [topIdx, intIdx],
+          preco: customPrice ? String(postPrice) : null,
+          adj_top: adjTopStr,
+          adj_int: adjIntStr
+        }
+      });
+    });
     // preço do post mudou: refaz o Stories
     document.addEventListener('postpricechange', function () { changed(); });
 

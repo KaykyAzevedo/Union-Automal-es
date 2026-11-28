@@ -15,6 +15,16 @@
     {% else %}
     <p class="muted small">Ainda não postado. Baixar o encarte ou o Stories não marca como postado.</p>
     {% endif %}
+    {% if (marks.feed_permalink and marks.feed_permalink.startswith('https://')) or (marks.story_permalink and marks.story_permalink.startswith('https://')) %}
+    <p class="post-mark-links">
+      {% if marks.feed_permalink and marks.feed_permalink.startswith('https://') %}
+      <a id="ig-link-feed" href="{{ marks.feed_permalink }}" target="_blank" rel="noopener">Ver feed no Instagram</a>
+      {% endif %}
+      {% if marks.story_permalink and marks.story_permalink.startswith('https://') %}
+      <a id="ig-link-story" href="{{ marks.story_permalink }}" target="_blank" rel="noopener">Ver story no Instagram</a>
+      {% endif %}
+    </p>
+    {% endif %}
   </div>
   <div class="post-mark-actions">
     <form method="post" action="/carros/{{ post_car.id }}/postado"

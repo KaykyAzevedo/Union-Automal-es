@@ -372,6 +372,12 @@ main.container { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 .post-mark p { margin: 0; }
 .post-mark-ok { margin: 0 0 4px; font-weight: 700; color: var(--success); }
 .post-mark-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.post-mark-links { margin: 6px 0 0; display: flex; gap: 12px; flex-wrap: wrap; }
+.post-mark-links a { font-weight: 700; }
+.ig-note { margin: 0; }
+.ig-row-status { flex-basis: 100%; font-size: 13px; font-weight: 600; }
+.ig-row-status.is-ok { color: var(--drop); }
+.ig-row-status.is-error { color: var(--danger); }
 .car-row.is-inactive { opacity: .55; }
 .car-row.is-sold { opacity: .8; }
 .car-row[hidden] { display: none; }
