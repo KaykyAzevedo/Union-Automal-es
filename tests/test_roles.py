@@ -30,6 +30,7 @@ def roles(monkeypatch):
     monkeypatch.setenv("STAFF_PASSWORD", STAFF_PW)
     monkeypatch.setenv("SESSION_SECRET", "segredo-" + "z" * 30)
     monkeypatch.setenv("CRON_SECRET", "cron-ok")
+    monkeypatch.setenv("BOT_API_TOKEN", "bot-token-teste-123")
 
 
 def login(client, pw, next_=None):
@@ -39,14 +40,23 @@ def login(client, pw, next_=None):
     return client.post("/login", data=data, follow_redirects=False)
 
 
+def _api_routes(app):
+    """APIRoute do app e as da API do bot (incluídas num router, não copiadas para app.routes)."""
+    for r in app.routes:
+        if isinstance(r, APIRoute):
+            yield r
+        elif type(r).__name__ == "_IncludedRouter":
+            for sub in r.original_router.routes:
+                if isinstance(sub, APIRoute) and sub.path.startswith("/api/"):
+                    yield sub
+
+
 def all_routes():
     """(método, caminho concreto) de cada rota registrada; parâmetros viram '1'."""
     from app.main import app
 
     out = []
-    for r in app.routes:
-        if not isinstance(r, APIRoute):
-            continue
+    for r in _api_routes(app):
         path = _PARAM.sub("1", r.path)
         for m in sorted(r.methods - {"HEAD", "OPTIONS"}):
             out.append((m, path))
@@ -66,6 +76,8 @@ def test_route_inventory_sane():
     paths = {p for _, p in all_routes()}
     assert "/equipe" in paths and "/" in paths and "/editor/1" in paths
     assert ("POST", "/tickets/1/done") in all_routes()
+    assert ("GET", "/api/fila") in all_routes()
+    assert ("POST", "/api/carros/1/postado") in all_routes()
     assert len(FORBIDDEN) >= 15
 
 
@@ -173,10 +185,19 @@ def admin(client, roles):
     return client
 
 
+def _admin_headers(path: str) -> dict:
+    if path.startswith("/cron/"):
+        return {"Authorization": "Bearer cron-ok"}
+    from app.bot_api import is_bot_api
+
+    if is_bot_api(path):
+        return {"Authorization": "Bearer bot-token-teste-123"}
+    return {}
+
+
 @pytest.mark.parametrize("method, path", all_routes())
 def test_admin_reaches_every_route(admin, site, method, path):
-    headers = {"Authorization": "Bearer cron-ok"} if path.startswith("/cron/") else {}
-    r = admin.request(method, path, headers=headers, follow_redirects=False)
+    r = admin.request(method, path, headers=_admin_headers(path), follow_redirects=False)
     assert r.status_code not in (401, 403), (method, path, r.status_code)
     if r.status_code in (302, 303, 307):
         loc = r.headers["location"]

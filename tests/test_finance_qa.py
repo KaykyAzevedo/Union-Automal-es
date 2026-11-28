@@ -59,10 +59,17 @@ def all_routes():
     from app.main import app
 
     out = []
+    routes = []
     for r in app.routes:
         if isinstance(r, APIRoute):
-            for m in sorted(r.methods - {"HEAD", "OPTIONS"}):
-                out.append((m, _PARAM.sub("1", r.path)))
+            routes.append(r)
+        elif type(r).__name__ == "_IncludedRouter":
+            for sub in r.original_router.routes:
+                if isinstance(sub, APIRoute) and sub.path.startswith("/api/"):
+                    routes.append(sub)
+    for r in routes:
+        for m in sorted(r.methods - {"HEAD", "OPTIONS"}):
+            out.append((m, _PARAM.sub("1", r.path)))
     return out
 
 

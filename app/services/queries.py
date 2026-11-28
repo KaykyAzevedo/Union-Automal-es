@@ -47,7 +47,12 @@ def get_ticket(conn, ticket_id: int) -> Ticket | None:
 
 
 def mark_ticket_done(conn, ticket_id: int) -> Ticket | None:
-    """Marca chamado como feito e o carro como postado. Idempotente."""
+    """Marca chamado como feito e o carro como postado. Idempotente.
+
+    O botão Feito, o botão do Editor/Estoque e a API do bot não usam esta função:
+    passam por services.bot.mark_car_posted, que grava o mesmo posted=1 e também
+    o histórico em car_posts. Aqui ficam só as duas colunas.
+    """
     ticket = get_ticket(conn, ticket_id)
     if ticket is None:
         return None

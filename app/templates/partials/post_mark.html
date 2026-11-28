@@ -1,0 +1,31 @@
+<div class="card post-mark" id="post-mark">
+  <div>
+    <p class="post-mark-title">Status no Instagram</p>
+    {% if just_marked is defined and just_marked %}
+    <p class="post-mark-ok">Marcado como postado ({{ 'Stories' if just_marked == 'story' else 'feed' }}).</p>
+    {% endif %}
+    {% if ultimo_post %}
+    <p class="muted small">Último registro: {{ 'Stories' if ultimo_post.kind == 'story' else 'feed' }} em {{ ultimo_post.posted_at.strftime('%d/%m/%Y %H:%M') }}. Baixar o arquivo não muda este status.</p>
+    {% elif post_car.posted %}
+    <p class="muted small">Consta como postado, sem histórico de feed ou Stories (registro inicial ou Feito antigo).</p>
+    {% else %}
+    <p class="muted small">Ainda não postado. Baixar o encarte ou o Stories não marca como postado.</p>
+    {% endif %}
+  </div>
+  <div class="post-mark-actions">
+    <form method="post" action="/carros/{{ post_car.id }}/postado"
+          hx-post="/carros/{{ post_car.id }}/postado" hx-target="#post-mark" hx-swap="outerHTML"
+          data-loading-text="Salvando…">
+      <input type="hidden" name="tipo" value="feed">
+      <input type="hidden" name="next" value="/editor/{{ post_car.id }}">
+      <button type="submit" class="btn btn-success btn-sm">✓ Feed postado</button>
+    </form>
+    <form method="post" action="/carros/{{ post_car.id }}/postado"
+          hx-post="/carros/{{ post_car.id }}/postado" hx-target="#post-mark" hx-swap="outerHTML"
+          data-loading-text="Salvando…">
+      <input type="hidden" name="tipo" value="story">
+      <input type="hidden" name="next" value="/editor/{{ post_car.id }}">
+      <button type="submit" class="btn btn-success btn-sm">✓ Stories postado</button>
+    </form>
+  </div>
+</div>

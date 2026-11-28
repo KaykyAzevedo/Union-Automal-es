@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import db
+from .services import bot as bot_service
 from .services import queries
 from .services.formatting import brl, dt
 from .services import aging, customers, finance, jobs, users
@@ -342,16 +343,53 @@ def admin_usuarios_ativo(user_id: int, value: str = Form(""), conn=Depends(db.ge
 
 
 @app.get("/cars", response_class=HTMLResponse)
-def cars(request: Request, conn=Depends(db.get_conn)):
-    return templates.TemplateResponse(request, "cars.html", {"cars": queries.all_cars(conn)})
+def cars(request: Request, msg: str | None = None, conn=Depends(db.get_conn)):
+    return templates.TemplateResponse(request, "cars.html", {
+        "cars": queries.all_cars(conn),
+        "flash": "Carro marcado como postado no Instagram." if msg == "posted" else None,
+    })
 
 
 @app.post("/tickets/{ticket_id}/done", response_class=HTMLResponse)
 def ticket_done(request: Request, ticket_id: int, conn=Depends(db.get_conn)):
-    ticket = queries.mark_ticket_done(conn, ticket_id)
+    """Feito: o mesmo status Postado da API (cars.posted + histórico feed, origem painel)."""
+    ticket = queries.get_ticket(conn, ticket_id)
     if ticket is None:
         raise HTTPException(404, "Chamado não encontrado")
+    if ticket.status != "done":
+        if bot_service.mark_car_posted(conn, ticket.car.id, "feed", origin="painel") is None:
+            raise HTTPException(404, "Chamado não encontrado")
+        ticket = queries.get_ticket(conn, ticket_id)
     return templates.TemplateResponse(request, "partials/ticket_done.html", {"ticket": ticket})
+
+
+def _posted_next(car_id: int, nxt: str | None) -> str:
+    path = (nxt or "").split("?", 1)[0]
+    if path not in ("/cars", f"/editor/{car_id}"):
+        path = "/cars"
+    return f"{path}?msg=posted"
+
+
+@app.post("/carros/{car_id}/postado", response_class=HTMLResponse)
+def car_mark_posted(request: Request, car_id: int, tipo: str = Form("feed"),
+                    next: str = Form("/cars"), conn=Depends(db.get_conn)):
+    """Botão do Editor e do Estoque. Mesma gravação da API, com a sessão do painel."""
+    from .services.bot import PostError
+
+    try:
+        kind = bot_service.normalize_kind(tipo)
+    except PostError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    result = bot_service.mark_car_posted(conn, car_id, kind, origin="painel")
+    if result is None:
+        raise HTTPException(404, "Carro não encontrado")
+    if request.headers.get("hx-request"):
+        return templates.TemplateResponse(request, "partials/post_mark.html", {
+            "post_car": queries.get_car(conn, car_id),
+            "ultimo_post": bot_service.latest_post(conn, car_id),
+            "just_marked": kind,
+        })
+    return RedirectResponse(_posted_next(car_id, next), status_code=303)
 
 
 @app.post("/alerts/{alert_id}/dismiss", response_class=HTMLResponse)
@@ -523,16 +561,21 @@ def zip_filename(detail) -> str:
 
 
 @app.get("/editor", response_class=HTMLResponse)
-def editor(request: Request, conn=Depends(db.get_conn)):
-    return templates.TemplateResponse(request, "editor.html", {"cars": queries.active_cars(conn), "selected": None})
+def editor(request: Request, msg: str | None = None, conn=Depends(db.get_conn)):
+    return templates.TemplateResponse(request, "editor.html", {
+        "cars": queries.active_cars(conn), "selected": None,
+        "flash": "Carro marcado como postado no Instagram." if msg == "posted" else None,
+    })
 
 
 @app.get("/editor/{car_id}", response_class=HTMLResponse)
-def editor_car(request: Request, car_id: int, conn=Depends(db.get_conn)):
+def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depends(db.get_conn)):
     from .scraper import ScraperError
 
     car = _car_or_404(conn, car_id)
-    ctx = {"cars": queries.active_cars(conn), "selected": None, "car": car, "frames": story_frames()}
+    ctx = {"cars": queries.active_cars(conn), "selected": None, "car": car, "frames": story_frames(),
+           "post_car": car, "ultimo_post": bot_service.latest_post(conn, car.id),
+           "flash": "Carro marcado como postado no Instagram." if msg == "posted" else None}
     try:
         detail = encarte_source.get_detail(car, conn)
     except ScraperError as exc:
@@ -656,3 +699,8 @@ def cron_daily(request: Request):
     """Verificação diária completa (novos, preços, vendidos). Idempotente.
     Vercel Cron "0 21 * * *" (18:00 BRT; no Hobby dispara entre 18:00 e 18:59)."""
     return _cron(request, "daily", daily_job)
+
+
+from .bot_api import router as bot_router  # noqa: E402
+
+app.include_router(bot_router)

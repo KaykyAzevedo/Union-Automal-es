@@ -1,0 +1,175 @@
+"""API do bot (token próprio, sem sessão do painel).
+
+Rotas sob /api/fila, /api/carros/, /api/alertas-preco/ e /api/vendidos/.
+O middleware de login deixa essas rotas passarem; quem autoriza é o
+`Authorization: Bearer <BOT_API_TOKEN>`. O token não abre o painel e o cookie
+de sessão não abre a API. CRON_SECRET, APP_PASSWORD e STAFF_PASSWORD não servem.
+"""
+from __future__ import annotations
+
+import hmac
+import os
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
+
+from . import db
+from .services import bot
+from .services.bot import PostError
+
+MIN_TOKEN = 16
+# Resposta máxima de uma função na Vercel (Hobby). Abaixo disso o ZIP ainda cabe.
+VERCEL_BODY_LIMIT = 4_500_000
+
+router = APIRouter()
+
+
+def is_bot_api(path: str) -> bool:
+    return (path == "/api/fila" or path.startswith("/api/fila/")
+            or path.startswith(("/api/carros/", "/api/alertas-preco/", "/api/vendidos/")))
+
+
+def _banned_secrets() -> set[str]:
+    return {value for value in (
+        os.environ.get("APP_PASSWORD"),
+        os.environ.get("STAFF_PASSWORD"),
+        os.environ.get("CRON_SECRET"),
+    ) if value}
+
+
+def token_problem() -> str | None:
+    """None se BOT_API_TOKEN está utilizável. Senão a mensagem do 503, sem revelar o segredo."""
+    token = os.environ.get("BOT_API_TOKEN") or ""
+    if not token:
+        return "BOT_API_TOKEN não configurado"
+    if len(token) < MIN_TOKEN:
+        return "BOT_API_TOKEN precisa ter 16 caracteres ou mais"
+    if token in _banned_secrets():
+        return "BOT_API_TOKEN não pode ser igual a APP_PASSWORD, STAFF_PASSWORD ou CRON_SECRET"
+    return None
+
+
+def configured_token() -> str | None:
+    return None if token_problem() else os.environ["BOT_API_TOKEN"]
+
+
+def bearer_matches(header: str | None, secret: str) -> bool:
+    expected = f"Bearer {secret}".encode()
+    given = (header or "").encode()
+    if len(given) != len(expected):
+        return False
+    return hmac.compare_digest(given, expected)
+
+
+def request_authorized(request: Request) -> bool:
+    secret = configured_token()
+    return bool(secret) and bearer_matches(request.headers.get("authorization"), secret)
+
+
+def require_bot(request: Request) -> None:
+    problem = token_problem()
+    if problem:
+        raise HTTPException(status_code=503, detail=problem)
+    if not bearer_matches(request.headers.get("authorization"), os.environ["BOT_API_TOKEN"]):
+        raise HTTPException(status_code=401, detail="não autorizado")
+
+
+class PostadoIn(BaseModel):
+    tipo: str
+    data: str | None = None
+
+
+def _guard_vercel_size(response: Response) -> Response:
+    """Na Vercel, ZIP grande estoura o limite da plataforma e o cliente vê um erro opaco.
+    Devolve 413 com o caminho dos slides, que cabem um a um."""
+    body = getattr(response, "body", None)
+    if db.is_vercel() and isinstance(body, (bytes, bytearray)) and len(body) > VERCEL_BODY_LIMIT:
+        return JSONResponse(
+            {"ok": False, "error": "arquivo maior que 4,5 MB, limite da Vercel. "
+             "Baixe os slides em /api/carros/{id}/encarte/{n}.png (n começa em 1 = 01.png) "
+             "e a legenda em /api/carros/{id}/legenda.txt."},
+            status_code=413,
+        )
+    return response
+
+
+@router.get("/api/fila", dependencies=[Depends(require_bot)])
+def api_fila(conn=Depends(db.get_conn)):
+    return bot.daily_queue(conn)
+
+
+@router.post("/api/carros/{car_id}/postado", dependencies=[Depends(require_bot)])
+def api_postado(car_id: int, body: PostadoIn, conn=Depends(db.get_conn)):
+    try:
+        kind = bot.normalize_kind(body.tipo)
+        when = bot.parse_posted_at(body.data)
+    except PostError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result = bot.mark_car_posted(conn, car_id, kind, when=when, origin="api")
+    if result is None:
+        raise HTTPException(status_code=404, detail="Carro não encontrado")
+    return result
+
+
+@router.post("/api/alertas-preco/{alert_id}/tratado", dependencies=[Depends(require_bot)])
+def api_preco_tratado(alert_id: int, conn=Depends(db.get_conn)):
+    if not bot.treat_price_alert(conn, alert_id):
+        raise HTTPException(status_code=404, detail="Alerta não encontrado")
+    return {"ok": True, "alerta_id": alert_id, "tratado": True}
+
+
+@router.post("/api/vendidos/{alert_id}/tratado", dependencies=[Depends(require_bot)])
+def api_vendido_tratado(alert_id: int, conn=Depends(db.get_conn)):
+    if not bot.treat_sold_alert(conn, alert_id):
+        raise HTTPException(status_code=404, detail="Aviso de vendido não encontrado")
+    return {"ok": True, "alerta_id": alert_id, "tratado": True}
+
+
+def _files():
+    # Import tardio: bot_api é carregado pelo auth durante a subida do main.
+    from . import main as panel
+
+    return panel
+
+
+@router.get("/api/carros/{car_id}/encarte.zip", dependencies=[Depends(require_bot)])
+def api_encarte_zip(car_id: int, photos: str | None = None, price: str | None = None,
+                    adj_cover: str | None = None, conn=Depends(db.get_conn)):
+    return _guard_vercel_size(_files().encarte_zip(car_id, photos, price, adj_cover, conn))
+
+
+@router.get("/api/carros/{car_id}/encarte/{n}.png", dependencies=[Depends(require_bot)])
+def api_encarte_slide(car_id: int, n: int, photos: str | None = None, price: str | None = None,
+                      adj_cover: str | None = None, conn=Depends(db.get_conn)):
+    """Slide 1 = 01.png (a capa). O editor numera do zero; aqui o número é o do arquivo."""
+    if n < 1:
+        raise HTTPException(status_code=404, detail="Slide inexistente")
+    response = _files().encarte_slide(car_id, n - 1, photos, price, adj_cover, conn)
+    response.headers["Content-Disposition"] = f'attachment; filename="{n:02d}.png"'
+    return _guard_vercel_size(response)
+
+
+@router.get("/api/carros/{car_id}/story.png", dependencies=[Depends(require_bot)])
+def api_story(car_id: int, photos: str | None = None, price: str | None = None,
+              adj_top: str | None = None, adj_int: str | None = None, conn=Depends(db.get_conn)):
+    response = _files().encarte_story(car_id, photos, price, adj_top, adj_int, conn)
+    disposition = response.headers.get("content-disposition", "")
+    if disposition.startswith("inline;"):
+        response.headers["Content-Disposition"] = "attachment;" + disposition[len("inline;"):]
+    elif "filename=" not in disposition:
+        response.headers["Content-Disposition"] = 'attachment; filename="story.png"'
+    return _guard_vercel_size(response)
+
+
+@router.get("/api/carros/{car_id}/legenda.txt", dependencies=[Depends(require_bot)])
+def api_legenda(car_id: int, price: str | None = None, conn=Depends(db.get_conn)):
+    response = _files().encarte_caption(car_id, price, conn)
+    response.headers["Content-Disposition"] = 'attachment; filename="legenda.txt"'
+    return response
+
+
+@router.get("/api/carros/{car_id}/fotos.json", dependencies=[Depends(require_bot)])
+def api_fotos(car_id: int, conn=Depends(db.get_conn)):
+    """Quantas fotos o anúncio tem, para o bot pedir os slides 1..N sem adivinhar."""
+    return _files().encarte_photos(car_id, conn)

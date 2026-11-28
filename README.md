@@ -185,6 +185,7 @@ Na nuvem o app roda como uma Vercel Function (detecção automática do FastAPI 
 | `STAFF_PASSWORD` | opcional | Senha única antiga da equipe, só na transição para o login individual (para de valer quando todos os funcionários ativos tiverem senha). Deve ser diferente da `APP_PASSWORD`. |
 | `SESSION_SECRET` | sim | Texto aleatório longo (assina o cookie de login). |
 | `CRON_SECRET` | sim | Texto aleatório com 16+ caracteres (a Vercel Cron envia no header). |
+| `BOT_API_TOKEN` | para a API do bot | Texto aleatório com 16+ caracteres, diferente de `APP_PASSWORD`, `STAFF_PASSWORD` e `CRON_SECRET`. Header `Authorization: Bearer`. Não commitar. Ver [docs/api-bot.md](docs/api-bot.md). |
 | `APP_URL` | recomendada | URL de produção, ex. `https://union-painel.vercel.app` (links no WhatsApp). |
 | `WHATSAPP_PHONE` | opcional | Ex. `5521999999999`. |
 | `CALLMEBOT_APIKEY` | opcional | Chave do CallMeBot. Sem ela (ou sem o telefone), não há aviso. |
@@ -207,6 +208,14 @@ Na nuvem o app roda como uma Vercel Function (detecção automática do FastAPI 
 
 Limites do Hobby considerados: função até 60 s (`maxDuration` no `vercel.json`),
 resposta até 4,5 MB (cada slide PNG tem ~1,6 MB), 1 cron por dia.
+
+## API do bot
+
+O bot de postagem não usa mais o login da equipe. A API (`/api/fila`, marcar postado,
+baixar encarte/story/legenda) autentica com `BOT_API_TOKEN`. O status **Postado** continua
+sendo `cars.posted` (o botão **Feito** e o botão novo do Editor/Estoque gravam a mesma
+coisa; baixar arquivo não marca). Rotas, exemplos com curl e o que configurar na Vercel:
+[docs/api-bot.md](docs/api-bot.md).
 
 ## Variáveis de ambiente (app local)
 
