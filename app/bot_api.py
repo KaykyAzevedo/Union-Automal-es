@@ -10,7 +10,7 @@ from __future__ import annotations
 import hmac
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
@@ -25,9 +25,13 @@ VERCEL_BODY_LIMIT = 4_500_000
 router = APIRouter()
 
 
+_BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia")
+_BOT_PREFIXES = ("/api/fila/", "/api/pacote-stories/", "/api/stories-do-dia/",
+                 "/api/carros/", "/api/alertas-preco/", "/api/vendidos/")
+
+
 def is_bot_api(path: str) -> bool:
-    return (path == "/api/fila" or path.startswith("/api/fila/")
-            or path.startswith(("/api/carros/", "/api/alertas-preco/", "/api/vendidos/")))
+    return path in _BOT_EXACT or path.startswith(_BOT_PREFIXES)
 
 
 def _banned_secrets() -> set[str]:
@@ -80,6 +84,10 @@ class PostadoIn(BaseModel):
     data: str | None = None
 
 
+class QuandoIn(BaseModel):
+    data: str | None = None
+
+
 def _guard_vercel_size(response: Response) -> Response:
     """Na Vercel, ZIP grande estoura o limite da plataforma e o cliente vê um erro opaco.
     Devolve 413 com o caminho dos slides, que cabem um a um."""
@@ -112,11 +120,53 @@ def api_postado(car_id: int, body: PostadoIn, conn=Depends(db.get_conn)):
     return result
 
 
-@router.post("/api/alertas-preco/{alert_id}/tratado", dependencies=[Depends(require_bot)])
-def api_preco_tratado(alert_id: int, conn=Depends(db.get_conn)):
-    if not bot.treat_price_alert(conn, alert_id):
+def _alert_when(body: QuandoIn | None):
+    try:
+        return bot.parse_posted_at(body.data if body else None)
+    except PostError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/alertas-preco/{alert_id}/postado", dependencies=[Depends(require_bot)])
+def api_preco_postado(alert_id: int, body: QuandoIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    result = bot.mark_price_flag(conn, alert_id, "postado", _alert_when(body))
+    if result is None:
         raise HTTPException(status_code=404, detail="Alerta não encontrado")
-    return {"ok": True, "alerta_id": alert_id, "tratado": True}
+    return result
+
+
+@router.post("/api/alertas-preco/{alert_id}/artes-atualizadas", dependencies=[Depends(require_bot)])
+def api_preco_artes(alert_id: int, body: QuandoIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    result = bot.mark_price_flag(conn, alert_id, "artes", _alert_when(body))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Alerta não encontrado")
+    return result
+
+
+@router.post("/api/alertas-preco/{alert_id}/tratado", dependencies=[Depends(require_bot)])
+def api_preco_tratado(alert_id: int, body: QuandoIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    """Os dois status (post do novo preço e artes). Sai da fila quando os dois existem."""
+    result = bot.treat_price_alert(conn, alert_id, _alert_when(body))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Alerta não encontrado")
+    return result
+
+
+@router.get("/api/pacote-stories", dependencies=[Depends(require_bot)])
+def api_pacote_stories(conn=Depends(db.get_conn)):
+    from .services.pack import weekly_pack
+
+    return weekly_pack(conn)
+
+
+@router.get("/api/stories-do-dia", dependencies=[Depends(require_bot)])
+def api_stories_do_dia(recentes: int = 3, antigos: int = 2, dias_minimo: int = 21,
+                       conn=Depends(db.get_conn)):
+    if not (0 <= recentes <= 20 and 0 <= antigos <= 20 and 0 <= dias_minimo <= 365):
+        raise HTTPException(status_code=400, detail="recentes e antigos: 0 a 20; dias_minimo: 0 a 365")
+    from .services.pack import daily_stories
+
+    return daily_stories(conn, recentes=recentes, antigos=antigos, dias_minimo=dias_minimo)
 
 
 @router.post("/api/vendidos/{alert_id}/tratado", dependencies=[Depends(require_bot)])

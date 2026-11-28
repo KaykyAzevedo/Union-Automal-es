@@ -384,17 +384,39 @@ def car_mark_posted(request: Request, car_id: int, tipo: str = Form("feed"),
     if result is None:
         raise HTTPException(404, "Carro não encontrado")
     if request.headers.get("hx-request"):
+        car = queries.get_car(conn, car_id)
         return templates.TemplateResponse(request, "partials/post_mark.html", {
-            "post_car": queries.get_car(conn, car_id),
-            "ultimo_post": bot_service.latest_post(conn, car_id),
+            "post_car": car,
+            "marks": bot_service.post_marks(conn, car),
             "just_marked": kind,
         })
     return RedirectResponse(_posted_next(car_id, next), status_code=303)
 
 
+def _price_flag_response(request: Request, conn, alert_id: int, which: str):
+    """Marca um status do alerta. Some da lista quando os dois estão feitos."""
+    if bot_service.mark_price_flag(conn, alert_id, which) is None:
+        raise HTTPException(404, "Alerta não encontrado")
+    alert = next((item for item in queries.open_alerts(conn) if item.id == alert_id), None)
+    if alert is None:
+        return HTMLResponse("")
+    return templates.TemplateResponse(request, "partials/alert_card.html", {"alert": alert})
+
+
+@app.post("/alerts/{alert_id}/postado", response_class=HTMLResponse)
+def alert_posted(request: Request, alert_id: int, conn=Depends(db.get_conn)):
+    return _price_flag_response(request, conn, alert_id, "postado")
+
+
+@app.post("/alerts/{alert_id}/artes", response_class=HTMLResponse)
+def alert_artes(request: Request, alert_id: int, conn=Depends(db.get_conn)):
+    return _price_flag_response(request, conn, alert_id, "artes")
+
+
 @app.post("/alerts/{alert_id}/dismiss", response_class=HTMLResponse)
 def alert_dismiss(alert_id: int, conn=Depends(db.get_conn)):
-    if not queries.dismiss_alert(conn, alert_id):
+    """Atalho: os dois status de uma vez (o mesmo que /api/alertas-preco/{id}/tratado)."""
+    if bot_service.treat_price_alert(conn, alert_id) is None:
         raise HTTPException(404, "Alerta não encontrado")
     return HTMLResponse("")
 
@@ -533,12 +555,15 @@ def story_slug(detail) -> str:
 
 
 def _story_urls(detail, photos: str | None) -> tuple[str, str]:
-    """Stories: `photos` = exatamente 2 índices distintos (A = foto de cima, B = interior).
-    Sem `photos`: 0,1 (anúncio com 1 foto só: 0,0)."""
+    """Stories: `photos` = exatamente 2 índices 0-based (A = principal, B = interior).
+    Sem `photos`: capa + interior da sequência da loja (uma foto só: 0,0)."""
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
     if photos is None or not photos.strip():
-        return detail.photos[0], detail.photos[1 if len(detail.photos) > 1 else 0]
+        from .services.story_pick import story_choice
+
+        pick = story_choice(len(detail.photos))
+        return detail.photos[pick.top], detail.photos[pick.interior]
     parts = [p.strip() for p in photos.split(",")]
     if not all(p.isascii() and p.isdigit() for p in parts):  # só dígitos ASCII: nada de '1_0', vírgula sobrando, '٣'
         raise HTTPException(400, "photos deve ser dois índices distintos, ex.: 0,3")
@@ -574,7 +599,7 @@ def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depen
 
     car = _car_or_404(conn, car_id)
     ctx = {"cars": queries.active_cars(conn), "selected": None, "car": car, "frames": story_frames(),
-           "post_car": car, "ultimo_post": bot_service.latest_post(conn, car.id),
+           "post_car": car, "marks": bot_service.post_marks(conn, car),
            "flash": "Carro marcado como postado no Instagram." if msg == "posted" else None}
     try:
         detail = encarte_source.get_detail(car, conn)
@@ -583,11 +608,16 @@ def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depen
         ctx["error"] = f"Não foi possível ler o anúncio no site: {exc}"
     else:
         ctx["frames"] = story_frames(story_hides_site_seal(detail))  # padrão do Stories por carro
+        from .services.story_pick import story_choice
+
+        pick = story_choice(len(detail.photos)) if detail.photos else None
         ctx["selected"] = {
             "car": car,
             "detail": detail,
             "photos": [{"index": i, "url": u} for i, u in enumerate(detail.photos)],
             "caption": build_caption(detail),
+            "story_top": pick.top if pick else 0,
+            "story_int": pick.interior if pick else 0,
         }
     return templates.TemplateResponse(request, "editor.html", ctx)
 
@@ -632,9 +662,12 @@ def encarte_photos(car_id: int, conn=Depends(db.get_conn)):
     detail = _detail_or_502(car, conn)
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
+    from .services.story_pick import story_choice
+
+    pick = story_choice(len(detail.photos))
     return JSONResponse(
         {"car_id": car.id, "name": car.name, "slug": story_slug(detail), "photos": list(detail.photos),
-         "default_top": 0, "default_int": 1 if len(detail.photos) > 1 else 0,
+         "default_top": pick.top, "default_int": pick.interior, "story_motivo": pick.motivo,
          "frames": story_frames(story_hides_site_seal(detail))},
         headers={"Cache-Control": "private, max-age=300"})
 

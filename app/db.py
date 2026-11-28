@@ -83,7 +83,9 @@ CREATE TABLE IF NOT EXISTS price_alerts (
     old_price_cents  INTEGER NOT NULL,
     new_price_cents  INTEGER NOT NULL,
     created_at       TEXT NOT NULL,
-    dismissed        INTEGER NOT NULL DEFAULT 0
+    dismissed        INTEGER NOT NULL DEFAULT 0,
+    posted_at        TEXT,                       -- post do novo preco no Instagram
+    art_updated_at   TEXT                        -- artes e posts ja com o preco novo
 );
 
 CREATE TABLE IF NOT EXISTS sold_alerts (
@@ -230,6 +232,8 @@ MIGRATIONS = [
     ("cars", "cost_cents", "INTEGER"),
     ("cars", "sale_price_cents", "INTEGER"),
     ("cars", "not_sale", "INTEGER NOT NULL DEFAULT 0"),
+    ("price_alerts", "posted_at", "TEXT"),
+    ("price_alerts", "art_updated_at", "TEXT"),
 ]
 
 

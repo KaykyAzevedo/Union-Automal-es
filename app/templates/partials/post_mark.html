@@ -4,8 +4,12 @@
     {% if just_marked is defined and just_marked %}
     <p class="post-mark-ok">Marcado como postado ({{ 'Stories' if just_marked == 'story' else 'feed' }}).</p>
     {% endif %}
-    {% if ultimo_post %}
-    <p class="muted small">Último registro: {{ 'Stories' if ultimo_post.kind == 'story' else 'feed' }} em {{ ultimo_post.posted_at.strftime('%d/%m/%Y %H:%M') }}. Baixar o arquivo não muda este status.</p>
+    {% if marks.feed_at or marks.story_at %}
+    <p class="muted small">
+      {% if marks.feed_at %}Feed em {{ marks.feed_at.strftime('%d/%m/%Y %H:%M') }}.{% endif %}
+      {% if marks.story_at %}Stories em {{ marks.story_at.strftime('%d/%m/%Y %H:%M') }}.{% endif %}
+      Baixar o arquivo não muda este status.
+    </p>
     {% elif post_car.posted %}
     <p class="muted small">Consta como postado, sem histórico de feed ou Stories (registro inicial ou Feito antigo).</p>
     {% else %}
@@ -18,14 +22,16 @@
           data-loading-text="Salvando…">
       <input type="hidden" name="tipo" value="feed">
       <input type="hidden" name="next" value="/editor/{{ post_car.id }}">
-      <button type="submit" class="btn btn-success btn-sm">✓ Feed postado</button>
+      <button type="submit" class="btn btn-sm {{ 'btn-success' if marks.feed_marked else 'btn-warn' }}"
+              aria-pressed="{{ 'true' if marks.feed_marked else 'false' }}">{{ '✓ Feed postado' if marks.feed_marked else 'Marcar feed' }}</button>
     </form>
     <form method="post" action="/carros/{{ post_car.id }}/postado"
           hx-post="/carros/{{ post_car.id }}/postado" hx-target="#post-mark" hx-swap="outerHTML"
           data-loading-text="Salvando…">
       <input type="hidden" name="tipo" value="story">
       <input type="hidden" name="next" value="/editor/{{ post_car.id }}">
-      <button type="submit" class="btn btn-success btn-sm">✓ Stories postado</button>
+      <button type="submit" class="btn btn-sm {{ 'btn-success' if marks.story_marked else 'btn-warn' }}"
+              aria-pressed="{{ 'true' if marks.story_marked else 'false' }}">{{ '✓ Stories postado' if marks.story_marked else 'Marcar Stories' }}</button>
     </form>
   </div>
 </div>

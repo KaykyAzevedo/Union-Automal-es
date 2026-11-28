@@ -174,6 +174,38 @@ def mark_car_posted(conn, car_id: int, kind: str, when: datetime | None = None,
     return _post_dict(row, repetido=False, chamado_concluido=closed)
 
 
+def kind_times(conn, car_id: int) -> dict:
+    """Último instante de cada tipo (`feed` e `story`), ou None se esse tipo nunca foi gravado."""
+    found: dict[str, datetime | None] = {"feed": None, "story": None}
+    rows = conn.execute(
+        "SELECT kind, posted_at FROM car_posts WHERE car_id = ? ORDER BY posted_at DESC, id DESC",
+        (car_id,),
+    )
+    for row in rows:
+        if row["kind"] in found and found[row["kind"]] is None:
+            found[row["kind"]] = db.from_iso(row["posted_at"])
+    return found
+
+
+def post_marks(conn, car) -> dict:
+    """Estado dos botões do Editor.
+
+    Feed fica marcado se existe histórico `feed`, ou se o carro já está `posted` sem
+    nenhum histórico (registro inicial ou Feito antigo: o post do feed já contava).
+    Stories só fica marcado com histórico `story` — o registro inicial não postou story.
+    """
+    times = kind_times(conn, car.id)
+    feed_at, story_at = times["feed"], times["story"]
+    legacy_feed = bool(car.posted) and feed_at is None and story_at is None
+    return {
+        "feed_marked": feed_at is not None or legacy_feed,
+        "story_marked": story_at is not None,
+        "feed_at": feed_at,
+        "story_at": story_at,
+        "legacy_feed": legacy_feed,
+    }
+
+
 def latest_post(conn, car_id: int) -> dict | None:
     row = conn.execute(
         "SELECT id, car_id, kind, posted_at, origin FROM car_posts WHERE car_id = ? "
@@ -189,16 +221,57 @@ def latest_post(conn, car_id: int) -> dict | None:
     }
 
 
-def treat_price_alert(conn, alert_id: int) -> bool:
-    """Dispensa o alerta de queda (o mesmo `dismissed` do botão do painel). Idempotente."""
+def _price_alert_row(conn, alert_id: int):
     if not valid_id(alert_id):
-        return False
-    row = conn.execute("SELECT id FROM price_alerts WHERE id = ?", (alert_id,)).fetchone()
+        return None
+    return conn.execute(
+        """SELECT id, posted_at, art_updated_at, dismissed
+           FROM price_alerts WHERE id = ?""",
+        (alert_id,),
+    ).fetchone()
+
+
+def _price_alert_body(row) -> dict:
+    posted = db.from_iso(row["posted_at"]).isoformat() if row["posted_at"] else None
+    art = db.from_iso(row["art_updated_at"]).isoformat() if row["art_updated_at"] else None
+    done = posted is not None and art is not None
+    return {
+        "ok": True,
+        "alerta_id": row["id"],
+        "postado_novo_preco": posted,
+        "artes_atualizadas": art,
+        "concluido": done,
+        "tratado": done,
+    }
+
+
+def mark_price_flag(conn, alert_id: int, which: str, when: datetime | None = None) -> dict | None:
+    """Marca post do novo preço, atualização das artes, ou os dois.
+
+    Não apaga uma data já gravada. Quando as duas existem, o alerta fica dispensado
+    (`dismissed = 1`) e sai do Painel e da fila: é o mesmo fim do /tratado.
+    """
+    if which not in ("postado", "artes", "ambos"):
+        raise PostError("status de preço inválido")
+    row = _price_alert_row(conn, alert_id)
     if row is None:
-        return False
-    conn.execute("UPDATE price_alerts SET dismissed = 1 WHERE id = ?", (alert_id,))
+        return None
+    when_iso = db.to_iso(when or db.now())
+    if which in ("postado", "ambos") and not row["posted_at"]:
+        conn.execute("UPDATE price_alerts SET posted_at = ? WHERE id = ?", (when_iso, alert_id))
+    if which in ("artes", "ambos") and not row["art_updated_at"]:
+        conn.execute("UPDATE price_alerts SET art_updated_at = ? WHERE id = ?", (when_iso, alert_id))
+    fresh = _price_alert_row(conn, alert_id)
+    if fresh["posted_at"] and fresh["art_updated_at"] and not fresh["dismissed"]:
+        conn.execute("UPDATE price_alerts SET dismissed = 1 WHERE id = ?", (alert_id,))
+        fresh = _price_alert_row(conn, alert_id)
     conn.commit()
-    return True
+    return _price_alert_body(fresh)
+
+
+def treat_price_alert(conn, alert_id: int, when: datetime | None = None) -> dict | None:
+    """Os dois status de uma vez (post do novo preço e artes). Idempotente."""
+    return mark_price_flag(conn, alert_id, "ambos", when)
 
 
 def treat_sold_alert(conn, alert_id: int) -> bool:
@@ -252,7 +325,12 @@ def _car_payload(row, today: date, history: list, posts: dict, open_alert_id, so
         "entrada_estimada": bool(row["in_baseline"]),
         "postado": bool(row["posted"]),
         "ultimo_post": slot.get("last"),
+        # Datas do último feed e do último story (None se esse tipo nunca foi registrado).
+        # O registro inicial deixa postado=true com as duas datas null: não houve story.
+        "ultimo_feed": slot.get("feed"),
+        "ultimo_story": slot.get("story"),
         "posts": {"feed": slot.get("feed"), "story": slot.get("story")},
+        "tem_fotos": bool(row["photo_url"]),
         "preco_atual_centavos": row["price_cents"],
         "preco_anterior_centavos": _previous_price(history, row["price_cents"]),
         "vendido": sold,
@@ -268,9 +346,10 @@ def _car_payload(row, today: date, history: list, posts: dict, open_alert_id, so
 def daily_queue(conn, today: date | None = None) -> dict:
     """Fila da manhã.
 
-    `estoque`: à venda (ativos, não vendidos), mais novo primeiro. A data de entrada é a
-    mesma do Painel da Equipe: min(first_seen, listed_at). `proximo_id` é o mais novo
-    que ainda não está postado — é o carro das 7h–8h.
+    `estoque`: à venda (ativos, não vendidos), mais novo primeiro. `entrada` (e o mesmo
+    valor usado em `dias_estoque`) é a data de entrada: o menor entre `listed_at`
+    (cadastro no site, quando a foto principal informa) e o dia de `first_seen` (quando
+    o app viu o carro). `proximo_id` é o mais novo ainda não postado que tem foto.
     `preco_caiu` e `vendidos`: alertas ainda não dispensados (o mesmo "não tratado" do
     painel). "Não foi venda" fica de fora dos vendidos.
     Carros demo não entram.
@@ -307,7 +386,8 @@ def daily_queue(conn, today: date | None = None) -> dict:
 
     open_alerts: dict[int, int] = {}
     alert_rows = conn.execute(
-        """SELECT a.id, a.car_id, a.old_price_cents, a.new_price_cents, a.created_at
+        """SELECT a.id, a.car_id, a.old_price_cents, a.new_price_cents, a.created_at,
+                  a.posted_at, a.art_updated_at
            FROM price_alerts a JOIN cars c ON c.id = a.car_id
            WHERE a.dismissed = 0 AND c.external_id NOT LIKE ?
            ORDER BY a.created_at, a.id""",
@@ -345,7 +425,7 @@ def daily_queue(conn, today: date | None = None) -> dict:
     estoque.sort(key=lambda c: (c["_since"] or date.min, c["id"]), reverse=True)
     for body in estoque:
         body.pop("_since", None)
-    proximo = next((c["id"] for c in estoque if not c["postado"]), None)
+    proximo = next((c["id"] for c in estoque if not c["postado"] and c["tem_fotos"]), None)
 
     def alert_car(car_id: int, sold: bool) -> dict | None:
         row = by_id.get(car_id)
@@ -361,6 +441,8 @@ def daily_queue(conn, today: date | None = None) -> dict:
             "desde": db.from_iso(item["created_at"]).isoformat(),
             "preco_anterior_centavos": item["old_price_cents"],
             "preco_novo_centavos": item["new_price_cents"],
+            "postado_novo_preco": db.from_iso(item["posted_at"]).isoformat() if item["posted_at"] else None,
+            "artes_atualizadas": db.from_iso(item["art_updated_at"]).isoformat() if item["art_updated_at"] else None,
             "carro": carro,
         })
     vendidos = []

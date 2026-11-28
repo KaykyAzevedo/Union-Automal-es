@@ -66,6 +66,8 @@ class PriceAlert:
     new_price_cents: int
     dismissed: bool
     car: Car
+    posted_at: datetime | None = None       # post do novo preço no Instagram
+    art_updated_at: datetime | None = None  # artes e posts atualizados
 
     @property
     def drop_cents(self) -> int:

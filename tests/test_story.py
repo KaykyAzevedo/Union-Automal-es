@@ -191,10 +191,17 @@ def d_with(n):
 
 
 def test_story_urls_defaults():
-    assert app_main._story_urls(d_with(5), None) == ("u0", "u1")
-    assert app_main._story_urls(d_with(5), "  ") == ("u0", "u1")
+    # 5 fotos: galeria curta, interior no meio (índice 2). 2 fotos: a outra. 1 foto: as duas.
+    assert app_main._story_urls(d_with(5), None) == ("u0", "u2")
+    assert app_main._story_urls(d_with(5), "  ") == ("u0", "u2")
     assert app_main._story_urls(d_with(2), None) == ("u0", "u1")
     assert app_main._story_urls(d_with(1), None) == ("u0", "u0")   # anúncio de 1 foto: 0,0 só no default
+    # sequência da loja: 10→6, 11 e 12→7, 14→8 (painel aberto)
+    assert app_main._story_urls(d_with(10), None) == ("u0", "u6")
+    assert app_main._story_urls(d_with(11), None) == ("u0", "u7")
+    assert app_main._story_urls(d_with(12), None) == ("u0", "u7")
+    assert app_main._story_urls(d_with(14), None) == ("u0", "u8")
+    assert app_main._story_urls(d_with(12), "0,3") == ("u0", "u3")  # override 0-based
 
 
 @pytest.mark.parametrize("photos", ["3,1", "0,4", " 2 , 0 "])
@@ -238,7 +245,7 @@ def test_route_default_photos_and_headers(client, cars, scrape, photo_fetch):
     _, _, _, _, box1, box2 = render._story_layers()
     assert img.getpixel(box_mid(box1)) == pytest.approx(color_for(d.photos[0]), abs=3)
     x, y = box_mid(box2)
-    assert img.getpixel((x, y - 100)) == pytest.approx(color_for(d.photos[1]), abs=3)
+    assert img.getpixel((x, y - 100)) == pytest.approx(color_for(d.photos[7]), abs=3)
     cd = r.headers["content-disposition"]
     assert cd.startswith("inline;") and cd.rstrip('"').endswith("-stories.png")
     assert r.headers["cache-control"] == "private, max-age=600"
@@ -285,9 +292,9 @@ def test_route_scraper_error_502(client, cars, scrape):
 
 def test_route_photo_download_fails_502(client, cars, scrape, photo_fetch):
     d = detail("5575766")
-    photo_fetch.failing.add(d.photos[1])
+    photo_fetch.failing.add(d.photos[7])  # painel, escolha automática numa galeria de 11
     cid = cars["5575766"]
-    assert client.get(f"/encarte/{cid}/story.png").status_code == 502          # interior (índice 1) falha
+    assert client.get(f"/encarte/{cid}/story.png").status_code == 502
     assert client.get(f"/encarte/{cid}/story.png?photos=0,2").status_code == 200
 
 
@@ -511,10 +518,11 @@ def test_photos_json_ok(client, cars, scrape, photo_fetch):
     assert r.headers["content-type"].startswith("application/json")
     assert r.headers["cache-control"] == "private, max-age=300"
     j = r.json()
-    assert set(j) == {"car_id", "name", "slug", "photos", "default_top", "default_int", "frames"}
+    assert set(j) == {"car_id", "name", "slug", "photos", "default_top", "default_int", "story_motivo", "frames"}
     assert j["frames"] == render.story_frames(bool(d.armored))
     assert j["car_id"] == cid and j["photos"] == d.photos and j["name"]
-    assert (j["default_top"], j["default_int"]) == (0, 1)
+    assert (j["default_top"], j["default_int"]) == (0, 7)  # 11 fotos: painel na 8ª
+    assert "painel" in j["story_motivo"]
     assert photo_fetch.calls == []                     # só lista URLs: nada de baixar foto
 
 

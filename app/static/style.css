@@ -196,7 +196,10 @@ main.container { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 }
 .btn-accent { background: var(--brand-blue); color: #fff; }
 .btn-success { background: var(--success); color: var(--success-ink); min-height: 48px; font-size: 15px; }
+.btn-warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .btn-ghost { background: var(--surface-2); color: var(--text); }
+.btn.is-marked { cursor: default; pointer-events: none; }
+.btn.is-marked:hover { filter: none; }
 .btn-outline { background: transparent; color: var(--muted); border-color: var(--border); }
 .btn-outline:hover { color: var(--text); }
 .btn-sm { min-height: 34px; padding: 0 12px; font-size: 13px; }
@@ -301,6 +304,8 @@ main.container { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 .price-new { font-size: 22px; color: var(--drop); letter-spacing: -.01em; }
 .alert-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .alert-actions { display: flex; flex-direction: column; gap: 6px; }
+.alert-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.alert-pending { margin: 6px 0 0; }
 
 /* ---------- sold ---------- */
 .sold-card {
