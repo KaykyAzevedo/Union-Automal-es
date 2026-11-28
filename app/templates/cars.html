@@ -3,6 +3,12 @@
 {% block title %}Estoque{% endblock %}
 
 {% block content %}
+{% if flash %}
+<div class="flash" role="status">
+  <span>{{ flash }}</span>
+  <button type="button" class="flash-close" aria-label="Fechar" onclick="this.parentElement.remove()">×</button>
+</div>
+{% endif %}
 <section class="page-head">
   <div>
     <h1>Estoque</h1>
@@ -44,6 +50,13 @@
     </span>
     <span class="car-actions">
       {% if car.active %}<a class="btn btn-accent btn-sm" href="/editor/{{ car.id }}" title="Gerar encarte">🖼 Gerar encarte</a>{% endif %}
+      {% if car.active and not car.sold and not car.posted %}
+      <form method="post" action="/carros/{{ car.id }}/postado" data-loading-text="Salvando…">
+        <input type="hidden" name="tipo" value="feed">
+        <input type="hidden" name="next" value="/cars">
+        <button type="submit" class="btn btn-success btn-sm" title="O mesmo status do botão Feito. Baixar o encarte não marca como postado.">✓ Marcar postado</button>
+      </form>
+      {% endif %}
       <a class="btn btn-ghost btn-sm" href="{{ car.url }}" target="_blank" rel="noopener">Anúncio ↗</a>
     </span>
   </div>
@@ -75,6 +88,7 @@
       });
     });
     search.addEventListener('input', apply);
+    if (/[?&]msg=/.test(location.search) && history.replaceState) history.replaceState(null, '', location.pathname);
   })();
 </script>
 {% else %}

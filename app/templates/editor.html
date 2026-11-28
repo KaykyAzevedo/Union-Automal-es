@@ -57,6 +57,16 @@
 
   {# ---------- área de trabalho ---------- #}
   <section class="workspace">
+    {% if flash %}
+    <div class="flash" role="status">
+      <span>{{ flash }}</span>
+      <button type="button" class="flash-close" aria-label="Fechar" onclick="this.parentElement.remove()">×</button>
+    </div>
+    <script>if (/[?&]msg=/.test(location.search) && history.replaceState) history.replaceState(null, '', location.pathname);</script>
+    {% endif %}
+    {% if post_car is defined and post_car %}
+      {% include "partials/post_mark.html" %}
+    {% endif %}
     {% if error is defined and error %}
       <div class="card error-box">
         <p class="error-title">Não foi possível carregar os dados do anúncio.</p>

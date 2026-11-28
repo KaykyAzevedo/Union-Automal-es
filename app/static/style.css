@@ -352,7 +352,7 @@ main.container { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 /* ---------- cars table ---------- */
 .car-table { box-shadow: none; }
 .car-row {
-  display: grid; grid-template-columns: 64px minmax(0, 1fr) 140px 150px 250px;
+  display: grid; grid-template-columns: 64px minmax(0, 1fr) 130px 140px minmax(220px, 340px);
   align-items: center; gap: 14px; padding: 10px 16px; border-top: 1px solid var(--border);
 }
 .car-row:first-child { border-top: 0; }
@@ -361,6 +361,12 @@ main.container { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 .car-name { font-weight: 600; }
 .car-price { font-weight: 700; }
 .car-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.car-actions form, .post-mark form { margin: 0; display: flex; }
+.post-mark { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.post-mark-title { margin: 0 0 4px; font-weight: 700; }
+.post-mark p { margin: 0; }
+.post-mark-ok { margin: 0 0 4px; font-weight: 700; color: var(--success); }
+.post-mark-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .car-row.is-inactive { opacity: .55; }
 .car-row.is-sold { opacity: .8; }
 .car-row[hidden] { display: none; }
@@ -1200,7 +1206,8 @@ details[open] > .picker-summary::after { content: "\25B4"; }
   .car-row .car-price { grid-column: 2; grid-row: 2; font-size: 14px; }
   .car-row .car-status { grid-column: 3; grid-row: 1; }
   .car-row .car-actions { grid-column: 1 / -1; grid-row: 3; justify-content: stretch; }
-  .car-row .car-actions .btn { flex: 1; }
+  .car-row .car-actions .btn, .car-row .car-actions form { flex: 1; }
+  .car-row .car-actions form .btn { width: 100%; }
   .car-row .car-thumb { grid-row: span 2; width: 56px; height: 56px; }
   .car-head { display: none; }
 }

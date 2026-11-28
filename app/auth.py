@@ -58,6 +58,8 @@ ADMIN_USERNAMES = ("", "admin", LEGACY_USERNAME)
 SHARED_USERNAMES = ("", "equipe", LEGACY_USERNAME)
 
 # Caminhos que não exigem login (/cron/* tem o próprio Bearer CRON_SECRET).
+# A API do bot (/api/fila, /api/carros/, /api/alertas-preco/, /api/vendidos/) NÃO está
+# aqui: ela tem Bearer próprio (BOT_API_TOKEN) e o cookie de sessão não a abre.
 PUBLIC_PREFIXES = ("/static/", "/cron/")
 PUBLIC_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
 # Únicos caminhos (além dos públicos) liberados para a equipe.
@@ -523,13 +525,30 @@ def _forbidden_for_staff(request: Request) -> Response:
     return _send_staff_to(request, STAFF_HOME, "acesso restrito ao painel da equipe")
 
 
+async def _bot_api_gate(request: Request, call_next):
+    """Token válido entra sem sessão. Sem token, a equipe continua barrada no painel
+    (303/403, como nas outras rotas de admin). Anônimo e admin caem na rota, que
+    responde 401 ou 503 em JSON — a sessão de admin não autoriza a API."""
+    from .bot_api import request_authorized
+
+    if request_authorized(request):
+        return await call_next(request)
+    if current_session(request).role == STAFF:
+        return _forbidden_for_staff(request)
+    return await call_next(request)
+
+
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    problem = config_error()
-    if problem and not path.startswith("/static/"):
-        return PlainTextResponse(problem, status_code=503)
     if path.startswith("/static/"):  # arquivos estáticos: sem consulta de sessão
         return await call_next(request)
+    from .bot_api import is_bot_api
+
+    if is_bot_api(path):
+        return await _bot_api_gate(request, call_next)
+    problem = config_error()
+    if problem:
+        return PlainTextResponse(problem, status_code=503)
     session = current_session(request)
     role = session.role
     request.state.role = role
