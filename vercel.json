@@ -10,6 +10,10 @@
     {
       "path": "/cron/daily",
       "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/cron/stories-do-dia",
+      "schedule": "0 10 * * *"
     }
   ]
 }

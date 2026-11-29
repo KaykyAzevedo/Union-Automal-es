@@ -266,6 +266,27 @@ curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
 
 Cada item traz `papel` (`recente` ou `antigo`), `ultimo_story`, `dias_estoque` e `story_url` (`/api/carros/{id}/story.png`, principal + interior automáticos).
 
+### Stories automáticos
+
+`GET /api/cron/stories-do-dia` publica essa mesma fila no @union_veiculos. A Vercel chama todo dia às **10:00 UTC** (7h em Brasília), no `vercel.json`. Mudar o horário é editar esse arquivo e fazer deploy. O header aceita `Authorization: Bearer $CRON_SECRET` ou o Bearer do bot. `?simular=true` monta os stories sem publicar e sem marcar `ultimo_story`.
+
+A configuração fica no banco, desligada por padrão. Com `ativo` falso o cron só grava `desligado` no log e não publica. `recentes` e `antigos` seguem os mesmos limites do stories-do-dia (0 a 20; padrão 3 e 2).
+
+```bash
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/stories-auto/config
+
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"ativo": true, "recentes": 3, "antigos": 2}' \
+  https://union-automal-es.vercel.app/api/stories-auto/config
+
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
+  "https://union-automal-es.vercel.app/api/stories-auto/log?limite=10"
+```
+
+O cron consulta a cota de 50 posts em 24 h antes de publicar e para se não houver vaga. Carro sem foto (422) é pulado. Cada story publicado grava `ultimo_story` pela mesma função da publicação manual. O log de cada execução traz início, fim, se foi simulado, os carros (`id` e `media_id`) e os erros.
+
 ### `GET /api/pacote-stories`
 
 Pacote da segunda, 8h. Não devolve ZIP: um story PNG fica em torno de 3 MB e o estoque inteiro estoura os 4,5 MB e o tempo da função. A rota devolve o manifesto e o texto do WhatsApp. O bot baixa um `story_url` por vez (a mesma rota de sempre).

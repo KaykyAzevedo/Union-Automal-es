@@ -359,7 +359,10 @@ def test_health_exposes_next_check(client):
 
 def test_vercel_json_single_daily_cron():
     cfg = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
-    assert cfg["crons"] == [{"path": "/cron/daily", "schedule": "0 21 * * *"}]
+    assert cfg["crons"] == [
+        {"path": "/cron/daily", "schedule": "0 21 * * *"},
+        {"path": "/api/cron/stories-do-dia", "schedule": "0 10 * * *"},
+    ]
 
 
 def test_poll_workflow_manual_only():

@@ -16,7 +16,7 @@ import psycopg
 
 # tabelas com PK `id` serial (lastrowid via RETURNING id)
 ID_TABLES = {"cars", "price_history", "tickets", "price_alerts", "sold_alerts", "car_expenses", "runs", "users",
-             "customers", "car_posts"}
+             "customers", "car_posts", "stories_auto_log"}
 _INSERT_RE = re.compile(r"^\s*INSERT\s+INTO\s+(\w+)", re.IGNORECASE)
 
 
