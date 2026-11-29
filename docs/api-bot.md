@@ -152,8 +152,9 @@ Limites da API, para não contar com o que ela não faz:
 - 50 publicações em 24 horas (feed, carrossel e story contam). A rota consulta
   `content_publishing_limit` antes e responde `429` se a cota acabou.
 - Sem `?simular=true` a rota **publica**. Use `simular=true` no preview para ver as URLs
-  e a legenda sem criar container e sem marcar postado. A simulação pode ler a cota
-  (é um GET). Não chama `media` nem `media_publish`.
+  e a legenda sem criar container e sem marcar postado. A simulação ignora o "já postado"
+  (o registro inicial deixa o estoque inteiro marcado; não precisa de `forcar`). Pode ler a
+  cota (é um GET). Não chama `media` nem `media_publish` e não grava `car_posts`.
 
 ```bash
 curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
@@ -199,9 +200,10 @@ e não traz `ig_media_id`.
 `?forcar=true` publica de novo mesmo que aquele tipo já esteja marcado. Sem isso, a rota
 responde `409` (`feed já postado` ou `story já postado`) e não chama a Graph API. O feed
 do registro inicial (postado sem histórico) também conta como já postado. O story não:
-o registro inicial não publicou story.
+o registro inicial não publicou story. `?simular=true` não entra nessa trava: devolve o
+plano mesmo com o carro já postado, sem publicar e sem marcar.
 
-`422` anúncio sem foto. `400` índice, legenda ou ajuste inválido. `503` falta
+`422` anúncio sem foto (também em `story.png`, `fotos.json` e `legenda.txt`; não é 502). `400` índice, legenda ou ajuste inválido. `503` falta
 `IG_ACCESS_TOKEN`, `IG_USER_ID` ou o `BOT_API_TOKEN` (este último também é a chave do HMAC).
 `429` cota esgotada. `502` a Graph API recusou. `504` a mídia não ficou pronta a tempo
 (nada foi publicado; pode tentar de novo). `404` carro inexistente.

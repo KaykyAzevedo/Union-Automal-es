@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.scraper import ScraperError
+from app.services.story_pick import story_choice
 from app.scraper.detail import (
     armor_company_display,
     brand_display,
@@ -50,6 +51,54 @@ def test_range_rover_multiword_brand():
     assert (d.brand, d.model) == ("Land Rover", "RANGE ROVER SPORT")
     assert len(d.photos) == 12
     assert (d.year_fab, d.year_model, d.km, d.price_cents) == (2022, 2023, 14_500, 77_990_000)
+
+
+COMPASS_NEW = (f"{BASE}/compass-1.3-t270-turbo-flex-longitude-at6-flex-2025/5833339/detalhes")
+ARGO_NEW = f"{BASE}/argo-1.0-firefly-flex-2024/9990001/detalhes"
+
+
+def test_new_layout_compass_gallery_specs_and_story_index():
+    """Layout vd-modern (nov/2026): h1 + subtítulo, Swiper e vd-specs. 11 fotos → interior 7."""
+    d = parse_detail(_html("detail_compass_vd_modern_5833339.html"), COMPASS_NEW)
+    assert d.external_id == "5833339"
+    assert (d.brand, d.model) == ("Jeep", "COMPASS")
+    assert d.version == "1.3 T270 TURBO FLEX LONGITUDE AT6"
+    assert (d.year_fab, d.year_model, d.km, d.price_cents) == (2024, 2025, 25_700, 17_990_000)
+    assert (d.fuel, d.transmission, d.color) == ("Flex", "Automático", "Preto")
+    assert len(d.photos) == 11 and len(set(d.photos)) == 11
+    assert d.photos[0].endswith("/1_043521.jpg") and d.photos[7].endswith("/7_043522.jpg")
+    assert all("swiper" not in p for p in d.photos)
+    pick = story_choice(len(d.photos))
+    assert (pick.top, pick.interior) == (0, 7)
+    assert "Blindado" in d.options and d.options[0] == "IPVA Pago"
+    assert d.armored is True and d.armor_company == "Belico"
+    assert d.info_text and "BLINDADORA BELICO" in d.info_text
+
+
+def test_new_layout_without_gallery_does_not_repeat_og_image():
+    d = parse_detail(_html("detail_vd_modern_sem_galeria.html"), ARGO_NEW)
+    assert (d.brand, d.model, d.version) == ("Fiat", "ARGO", "1.0 FIREFLY FLEX")
+    assert (d.year_model, d.km, d.price_cents) == (2024, 12_000, 6_290_000)
+    assert d.photos == []
+
+
+def test_new_layout_swiper_dedupes_and_keeps_order():
+    html = """
+    <article class="vd-modern">
+      <h1 class="vd-title">BMW 320i</h1>
+      <p class="vd-subtitle">2.0 2022</p>
+      <img class="swiper-image" data-src="https://www.autocerto.com/fotos/339/1/1_000001.jpg" src="https://cdn.test/placeholder.gif" />
+      <img class="swiper-image" src="https://www.autocerto.com/fotos/339/1/1_000001.jpg" />
+      <img class="swiper-image" data-src="https://www.autocerto.com/fotos/339/1/2_000001.jpg" src="https://www.autocerto.com/fotos/339/1/2_000001.jpg" />
+      <img class="swiper-image" src="https://www.autocerto.com/fotos/339/1/3_000002.jpg" />
+    </article>
+    """
+    d = parse_detail(html, f"{BASE}/320i-2.0-2022/1/detalhes")
+    assert d.photos == [
+        "https://www.autocerto.com/fotos/339/1/1_000001.jpg",
+        "https://www.autocerto.com/fotos/339/1/2_000001.jpg",
+        "https://www.autocerto.com/fotos/339/1/3_000002.jpg",
+    ]
 
 
 def test_parse_detail_not_a_detail_page():

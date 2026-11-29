@@ -370,6 +370,7 @@ def test_editor_car_without_photos_renders(client, cars, scrape):
     assert "320i" in r.text and "Sob consulta" in r.text
     assert "Anúncio sem fotos no site" in r.text
     assert 'id="zip-link"' not in r.text and 'id="zip-btn"' not in r.text
+    assert 'id="ig-feed-bar"' not in r.text and 'id="ig-story-bar"' not in r.text
     assert f'/encarte/{cars["5555997"]}.zip' not in r.text
     assert 'id="caption"' in r.text  # legenda continua disponível
 

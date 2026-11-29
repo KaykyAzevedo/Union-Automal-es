@@ -303,7 +303,9 @@ def publish_car(conn, request, car_id: int, kind: str, *, origin: str, forcar: b
     car = get_car(conn, car_id)
     if car is None:
         raise HTTPException(404, "Carro não encontrado")
-    if not forcar:
+    # simular só monta as URLs. O registro inicial deixa o estoque inteiro "postado",
+    # e a simulação precisa passar mesmo assim. Não grava car_posts.
+    if not forcar and not simular:
         blocked = _already(conn, car, kind)
         if blocked is not None:
             raise blocked

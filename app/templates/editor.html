@@ -11,6 +11,12 @@
     <h1>Editor de encarte</h1>
     <p class="muted">Escolha um carro, ajuste as fotos e baixe o post pronto (todas as fotos do anúncio em 1080×1350 + legenda).</p>
   </div>
+  {% if sel and sel.photos %}
+  <div class="actions">
+    <button type="button" class="btn btn-accent btn-sm" id="ig-feed-bar">Publicar no Feed</button>
+    <button type="button" class="btn btn-accent btn-sm" id="ig-story-bar">Publicar Story</button>
+  </div>
+  {% endif %}
 </section>
 
 <div class="editor">
@@ -672,14 +678,13 @@
     zipStatus.textContent = text;
     zipStatus.className = 'zip-status' + (kind ? ' is-' + kind : '');
   }
-  var igFeedBtn = document.getElementById('ig-feed-btn');
-  if (igFeedBtn) igFeedBtn.addEventListener('click', function () {
+  function publishFeed(button) {
     if (!window.unionPublishIg) { zipState('Não foi possível carregar a publicação.', 'error'); return; }
     var customPrice = postPrice !== null && postPrice !== cfg.sitePrice;
     window.unionPublishIg({
       url: '/instagram/publicar/' + cfg.carId + '/feed',
       kind: 'feed',
-      button: igFeedBtn,
+      button: button,
       statusEl: zipStatus,
       note: chosen.length > 10 ? 'O carrossel leva no máximo 10 imagens (as 10 primeiras).' : '',
       body: {
@@ -689,7 +694,11 @@
         adj_cover: adjCover
       }
     });
-  });
+  }
+  var igFeedBtn = document.getElementById('ig-feed-btn');
+  if (igFeedBtn) igFeedBtn.addEventListener('click', function () { publishFeed(igFeedBtn); });
+  var igFeedBar = document.getElementById('ig-feed-bar');
+  if (igFeedBar) igFeedBar.addEventListener('click', function () { publishFeed(igFeedBar); });
   function baseName() { return slugify(cfg.zipParts || []) || ('encarte-' + cfg.carId); }
   function failMsg(err, what) {
     return err && err.slide !== undefined
@@ -1267,14 +1276,13 @@
       });
     });
     document.getElementById('story-retry').addEventListener('click', function () { load(true); });
-    var igStoryBtn = document.getElementById('ig-story-btn');
-    if (igStoryBtn) igStoryBtn.addEventListener('click', function () {
+    function publishStory(button) {
       if (!window.unionPublishIg) { status('Não foi possível carregar a publicação.', 'error'); return; }
       var customPrice = postPrice !== null && postPrice !== cfg.sitePrice;
       window.unionPublishIg({
         url: '/instagram/publicar/' + cfg.carId + '/story',
         kind: 'story',
-        button: igStoryBtn,
+        button: button,
         statusEl: document.getElementById('story-status'),
         body: {
           fotos: [topIdx, intIdx],
@@ -1283,7 +1291,11 @@
           adj_int: adjIntStr
         }
       });
-    });
+    }
+    var igStoryBtn = document.getElementById('ig-story-btn');
+    if (igStoryBtn) igStoryBtn.addEventListener('click', function () { publishStory(igStoryBtn); });
+    var igStoryBar = document.getElementById('ig-story-bar');
+    if (igStoryBar) igStoryBar.addEventListener('click', function () { publishStory(igStoryBar); });
     // preço do post mudou: refaz o Stories
     document.addEventListener('postpricechange', function () { changed(); });
 
