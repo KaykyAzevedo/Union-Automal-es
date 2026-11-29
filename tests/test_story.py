@@ -18,9 +18,13 @@ SIZE = (1080, 1920)
 
 @pytest.fixture(autouse=True)
 def _clear_story_cache():
+    from app.services.story_pick import _GAP_CACHE
+
     render._STORY_CACHE.clear()
+    _GAP_CACHE.clear()
     yield
     render._STORY_CACHE.clear()
+    _GAP_CACHE.clear()
 
 
 def car(**kw):
@@ -524,9 +528,9 @@ def test_photos_json_ok(client, cars, scrape, photo_fetch):
     assert set(j) == {"car_id", "name", "slug", "photos", "default_top", "default_int", "story_motivo", "frames"}
     assert j["frames"] == render.story_frames(bool(d.armored))
     assert j["car_id"] == cid and j["photos"] == d.photos and j["name"]
-    assert (j["default_top"], j["default_int"]) == (0, 7)  # 11 fotos: painel na 8ª
-    assert "painel" in j["story_motivo"]
-    assert photo_fetch.calls == []                     # só lista URLs: nada de baixar foto
+    assert (j["default_top"], j["default_int"]) == (0, 7)  # fotos sólidas: cai na conta pelo tamanho
+    assert photo_fetch.calls                                 # lê a galeria para achar o painel
+    assert len(photo_fetch.calls) == len(d.photos)
 
 
 def test_photos_json_slug_equals_story_filename(client, cars, scrape, photo_fetch):

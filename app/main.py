@@ -576,9 +576,9 @@ def _story_urls(detail, photos: str | None) -> tuple[str, str]:
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
     if photos is None or not photos.strip():
-        from .services.story_pick import story_choice
+        from .services.story_pick import story_choice_for_urls
 
-        pick = story_choice(len(detail.photos))
+        pick = story_choice_for_urls(detail.photos)
         return detail.photos[pick.top], detail.photos[pick.interior]
     parts = [p.strip() for p in photos.split(",")]
     if not all(p.isascii() and p.isdigit() for p in parts):  # só dígitos ASCII: nada de '1_0', vírgula sobrando, '٣'
@@ -624,9 +624,9 @@ def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depen
         ctx["error"] = f"Não foi possível ler o anúncio no site: {exc}"
     else:
         ctx["frames"] = story_frames(story_hides_site_seal(detail))  # padrão do Stories por carro
-        from .services.story_pick import story_choice
+        from .services.story_pick import story_choice_for_urls
 
-        pick = story_choice(len(detail.photos)) if detail.photos else None
+        pick = story_choice_for_urls(detail.photos) if detail.photos else None
         ctx["selected"] = {
             "car": car,
             "detail": detail,
@@ -678,9 +678,9 @@ def encarte_photos(car_id: int, conn=Depends(db.get_conn)):
     detail = _detail_or_502(car, conn)
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
-    from .services.story_pick import story_choice
+    from .services.story_pick import story_choice_for_urls
 
-    pick = story_choice(len(detail.photos))
+    pick = story_choice_for_urls(detail.photos)
     return JSONResponse(
         {"car_id": car.id, "name": car.name, "slug": story_slug(detail), "photos": list(detail.photos),
          "default_top": pick.top, "default_int": pick.interior, "story_motivo": pick.motivo,

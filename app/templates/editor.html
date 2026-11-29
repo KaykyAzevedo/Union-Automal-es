@@ -116,6 +116,7 @@
         </div>
         <p class="muted small">A 1ª foto vira a <b>capa</b>. <span class="hint-fine">Arraste para reordenar, use as setas ou remova as que não quiser.</span><span class="hint-touch">Use as setas ◀ ▶ para reordenar e ✕ para remover.</span></p>
         <p class="ig-warn" id="ig-warn" hidden>ⓘ O Instagram aceita até 20 imagens por post.</p>
+        <p class="ig-warn" id="carousel-warn" hidden></p>
         <ol class="photo-strip" id="chosen"></ol>
 
         <details class="others" id="others-wrap">
@@ -311,6 +312,7 @@
 
   // ----- estado das fotos -----
   var IG_LIMIT = 20;     // limite do Instagram por post: só avisa, não bloqueia
+  var CAROUSEL_MAX = 10; // o carrossel da API leva no máximo 10; o ZIP pode ter mais
   var SERVER_MAX = 60;   // teto de segurança do backend (MAX_SLIDES): acima disso a rota devolve 400
   var urlOf = {};
   cfg.photos.forEach(function (p) { urlOf[p.index] = p.url; });
@@ -364,9 +366,11 @@
       var li = tile(idx, pos);
       li.draggable = FINE_POINTER && !IS_TOUCH;
       li.dataset.pos = pos;
+      var cut = pos >= CAROUSEL_MAX;
+      if (cut) li.classList.add('is-cut');
       var label = document.createElement('span');
       label.className = 'tile-label';
-      label.textContent = pos === 0 ? 'Capa' : String(pos + 1);
+      label.textContent = pos === 0 ? 'Capa' : (cut ? 'fora' : String(pos + 1));
       li.appendChild(label);
       var bar = document.createElement('div');
       bar.className = 'tile-bar';
@@ -409,6 +413,14 @@
     });
     document.getElementById('chosen-count').textContent = chosen.length + (chosen.length === 1 ? ' foto' : ' fotos');
     document.getElementById('ig-warn').hidden = chosen.length <= IG_LIMIT;
+    var carouselWarn = document.getElementById('carousel-warn');
+    if (carouselWarn) {
+      carouselWarn.hidden = chosen.length <= CAROUSEL_MAX;
+      if (chosen.length > CAROUSEL_MAX) {
+        carouselWarn.textContent = 'Esse carro tem ' + chosen.length +
+          ' fotos, só 10 entram no carrossel. As 10 primeiras desta seleção são as que vão. Arraste ou remova para escolher outras.';
+      }
+    }
     document.getElementById('others-count').textContent = others.length;
     document.getElementById('others-wrap').hidden = others.length === 0;
   }
@@ -686,7 +698,9 @@
       kind: 'feed',
       button: button,
       statusEl: zipStatus,
-      note: chosen.length > 10 ? 'O carrossel leva no máximo 10 imagens (as 10 primeiras).' : '',
+      note: chosen.length > CAROUSEL_MAX
+        ? ('Esse carro tem ' + chosen.length + ' fotos, só 10 entram. Vou publicar as 10 primeiras desta seleção.')
+        : '',
       body: {
         fotos: chosen.slice(0, 10),
         legenda: captionEl.value,
@@ -1195,7 +1209,7 @@
       });
       hint.textContent = single
         ? 'Este anúncio tem só 1 foto, então ela será usada nas duas posições.'
-        : 'Sugestão: principal (foto ' + (autoTop + 1) + ') e interior (foto ' + (autoInt + 1) + '). Agora: foto ' + (topIdx + 1) + ' em cima e foto ' + (intIdx + 1) + ' no interior. Troque se quiser.';
+        : 'Sugestão: principal (foto ' + (autoTop + 1) + ') e painel (foto ' + (autoInt + 1) + '). Agora: foto ' + (topIdx + 1) + ' em cima e foto ' + (intIdx + 1) + ' no interior. Troque se quiser — a escolha deste navegador fica salva neste carro e vale na publicação.';
     }
 
     function storyUrl(fresh) {
