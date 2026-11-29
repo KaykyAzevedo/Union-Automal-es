@@ -148,6 +148,10 @@ Na nuvem o app roda como uma Vercel Function (detecção automática do FastAPI 
     (21:00 UTC = 18:00 BRT, no `vercel.json`). **No plano Hobby a Vercel pode disparar em
     qualquer minuto dessa hora** (18:00–18:59). Para rodar na hora: botão *Verificar
     agora* no painel, ou GitHub → *Actions → Poll estoque → Run workflow* (só manual).
+  - `GET /api/cron/stories-do-dia` — stories do dia no Instagram, pelo Vercel Cron
+    `0 10 * * *` (10:00 UTC = 7:00 BRT, no `vercel.json`). Mudar o horário é editar
+    esse arquivo. Começa desligado (`ativo` falso). Aceita o `CRON_SECRET` ou o
+    Bearer do bot. Ver [docs/api-bot.md](docs/api-bot.md).
   - `GET /cron/poll` e `GET /cron/price-check` continuam por compatibilidade (só novos/
     vendidos ou só preços); não são agendados.
   - Respostas JSON: `200 {ok: true, job, result}`; falha no site → `502 {ok: false, error}`;

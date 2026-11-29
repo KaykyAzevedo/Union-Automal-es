@@ -21,7 +21,7 @@ TZ = ZoneInfo("America/Sao_Paulo")
 log = logging.getLogger(__name__)
 
 TABLES = ["cars", "price_history", "tickets", "price_alerts", "sold_alerts", "car_expenses", "runs", "detail_cache",
-          "users", "customers", "car_posts"]
+          "users", "customers", "car_posts", "stories_auto", "stories_auto_log"]
 
 # F15: funcionários criados sem senha (password_hash NULL): só entram depois que o admin gera a provisória
 SEED_USERS = [
@@ -166,6 +166,23 @@ CREATE TABLE IF NOT EXISTS car_posts (
     permalink   TEXT                      -- URL do post no Instagram
 );
 CREATE INDEX IF NOT EXISTS ix_car_posts_car ON car_posts(car_id, posted_at);
+
+CREATE TABLE IF NOT EXISTS stories_auto (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    ativo     INTEGER NOT NULL DEFAULT 0,   -- 0 = cron só registra desligado
+    recentes  INTEGER NOT NULL DEFAULT 3,
+    antigos   INTEGER NOT NULL DEFAULT 2
+);
+
+CREATE TABLE IF NOT EXISTS stories_auto_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    simulado    INTEGER NOT NULL DEFAULT 0,
+    resultado   TEXT NOT NULL,               -- desligado | executou
+    publicados  TEXT NOT NULL DEFAULT '[]',  -- JSON [{id, media_id}]
+    erros       TEXT NOT NULL DEFAULT '[]'   -- JSON [{id, erro} ou {erro}]
+);
 """
 # Postgres: mesmo schema, só a PK autoincremento muda
 PG_SCHEMA = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")

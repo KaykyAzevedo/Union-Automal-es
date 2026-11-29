@@ -5,7 +5,8 @@ Rotas sob /api/fila, /api/carros/, /api/alertas-preco/, /api/vendidos/ e
 a Meta baixa sem Bearer, e a URL vai assinada.
 O middleware de login deixa essas rotas passarem; quem autoriza é o
 `Authorization: Bearer <BOT_API_TOKEN>`. O token não abre o painel e o cookie
-de sessão não abre a API. CRON_SECRET, APP_PASSWORD e STAFF_PASSWORD não servem.
+de sessão não abre a API. CRON_SECRET, APP_PASSWORD e STAFF_PASSWORD não servem,
+exceto em GET /api/cron/stories-do-dia, que também aceita o CRON_SECRET.
 """
 from __future__ import annotations
 
@@ -27,10 +28,11 @@ VERCEL_BODY_LIMIT = 4_500_000
 router = APIRouter()
 
 
-_BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia", "/api/instagram/status")
+_BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia", "/api/instagram/status",
+              "/api/cron/stories-do-dia")
 _BOT_PREFIXES = ("/api/fila/", "/api/pacote-stories/", "/api/stories-do-dia/",
                  "/api/carros/", "/api/alertas-preco/", "/api/vendidos/",
-                 "/api/instagram/publicar/")
+                 "/api/instagram/publicar/", "/api/stories-auto/")
 
 
 def is_bot_api(path: str) -> bool:
@@ -72,6 +74,20 @@ def bearer_matches(header: str | None, secret: str) -> bool:
 def request_authorized(request: Request) -> bool:
     secret = configured_token()
     return bool(secret) and bearer_matches(request.headers.get("authorization"), secret)
+
+
+def cron_or_bot(request: Request) -> None:
+    """Vercel Cron manda o CRON_SECRET. O bot também pode disparar o mesmo GET."""
+    header = request.headers.get("authorization")
+    cron = os.environ.get("CRON_SECRET") or ""
+    if cron and bearer_matches(header, cron):
+        return
+    problem = token_problem()
+    if problem is None and bearer_matches(header, os.environ["BOT_API_TOKEN"]):
+        return
+    if not cron and problem:
+        raise HTTPException(status_code=503, detail="CRON_SECRET ou BOT_API_TOKEN não configurado")
+    raise HTTPException(status_code=401, detail="não autorizado")
 
 
 def require_bot(request: Request) -> None:
@@ -160,6 +176,50 @@ def api_pacote_stories(conn=Depends(db.get_conn)):
     from .services.pack import weekly_pack
 
     return weekly_pack(conn)
+
+
+class StoriesAutoConfigIn(BaseModel):
+    ativo: bool | None = None
+    recentes: int | None = None
+    antigos: int | None = None
+
+
+@router.get("/api/stories-auto/config", dependencies=[Depends(require_bot)])
+def api_stories_auto_config_get(conn=Depends(db.get_conn)):
+    from .services.stories_auto import get_config
+
+    return get_config(conn)
+
+
+@router.post("/api/stories-auto/config", dependencies=[Depends(require_bot)])
+def api_stories_auto_config_post(body: StoriesAutoConfigIn | None = Body(default=None),
+                                 conn=Depends(db.get_conn)):
+    from .services.stories_auto import set_config
+
+    data = body or StoriesAutoConfigIn()
+    try:
+        return set_config(conn, ativo=data.ativo, recentes=data.recentes, antigos=data.antigos)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/stories-auto/log", dependencies=[Depends(require_bot)])
+def api_stories_auto_log(limite: int = 20, conn=Depends(db.get_conn)):
+    from .services.stories_auto import list_log
+
+    try:
+        return {"log": list_log(conn, limite)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/cron/stories-do-dia")
+def api_cron_stories_do_dia(request: Request, simular: bool = False, conn=Depends(db.get_conn)):
+    """10:00 UTC no vercel.json (7h em Brasília). Mudar o horário é editar esse arquivo."""
+    from .services.stories_auto import run_stories_auto
+
+    cron_or_bot(request)
+    return run_stories_auto(conn, request, simular=simular)
 
 
 @router.get("/api/stories-do-dia", dependencies=[Depends(require_bot)])
