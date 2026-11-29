@@ -311,8 +311,41 @@ tamanho da galeria:
 | 11 ou 12 | 7 |
 | 13 ou mais | 8 |
 
-`?photos=0,3` (0-based) força principal e interior. No Editor, a escolha feita na
-tela fica salva naquele navegador e é a que vai na publicação.
+`?photos=0,3` (0-based) força principal e interior e ignora a escolha salva.
+
+A escolha feita no Editor fica no servidor, por carro (`story_top` e `story_int`).
+`story.png`, `fotos.json`, o pacote de stories e os stories do dia usam essa dupla
+quando os dois índices ainda existem na galeria. `fotos.json` marca o caso com
+`story_motivo: "escolha manual"` e devolve os índices em `default_top` e
+`default_int`. Sem escolha, ou com índice que não cabe mais, volta a heurística
+do painel. O navegador guarda a mesma dupla só como cache.
+
+```bash
+# gravar a capa (0) e o painel (7)
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"topo": 0, "interior": 7}' \
+  https://union-automal-es.vercel.app/api/carros/12/story-escolha
+
+# o mesmo com a lista de índices
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"fotos": [0, 7]}' \
+  https://union-automal-es.vercel.app/api/carros/12/story-escolha
+
+# voltar à heurística
+curl -sS -X DELETE -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/carros/12/story-escolha
+```
+
+`400` se o índice é negativo, passa de 59, ou as duas fotos são iguais (exceto
+`0,0` num anúncio de uma foto só). `404` se o carro não existe. O painel grava
+a mesma coisa em `POST` e `DELETE /carros/{id}/story-escolha`, com a sessão do
+admin. O Editor chama esse POST quando a foto do story muda.
+
+No carrossel do feed, só 10 fotos entram. A primeira da seleção é a capa, a que
+leva o preço. As nove seguintes vêm depois. O aviso do Editor diz isso quando
+a seleção passa de 10.
 
 O primeiro slide de um carro, numa instância fria da Vercel, junta o import do
 Pillow e das fontes, o download da foto e a renderização. Um slide chegou a levar

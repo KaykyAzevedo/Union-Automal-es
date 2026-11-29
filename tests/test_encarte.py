@@ -53,9 +53,10 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(encarte_photos, "CACHE_DIR", tmp_path / "photos")
     source.clear_cache()
     render._SLIDE_CACHE.clear()
-    from app.services.story_pick import _GAP_CACHE
+    from app.services.story_pick import _CHOICE_CACHE, _GAP_CACHE
 
     _GAP_CACHE.clear()
+    _CHOICE_CACHE.clear()
     yield
     source.clear_cache()
     render._SLIDE_CACHE.clear()

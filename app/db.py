@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS cars (
     brand        TEXT,                         -- marca em caixa de exibição (app.scraper.brand_from_name)
     cost_cents   INTEGER,                      -- valor pago na compra (equipe)
     sale_price_cents INTEGER,                  -- valor real da venda (NULL: usa price_cents, estimativa)
+    story_top    INTEGER,                      -- escolha manual da foto de cima do story (0-based)
+    story_int    INTEGER,                      -- escolha manual do painel do story (0-based)
     not_sale     INTEGER NOT NULL DEFAULT 0    -- 1 = sumiu do site mas NAO foi venda (anuncio retirado)
 );
 CREATE INDEX IF NOT EXISTS ix_cars_name_key ON cars(name_key);
@@ -238,6 +240,8 @@ MIGRATIONS = [
     ("price_alerts", "art_updated_at", "TEXT"),
     ("car_posts", "ig_media_id", "TEXT"),
     ("car_posts", "permalink", "TEXT"),
+    ("cars", "story_top", "INTEGER"),
+    ("cars", "story_int", "INTEGER"),
 ]
 
 

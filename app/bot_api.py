@@ -226,3 +226,43 @@ def api_legenda(car_id: int, price: str | None = None, conn=Depends(db.get_conn)
 def api_fotos(car_id: int, conn=Depends(db.get_conn)):
     """Quantas fotos o anúncio tem, para o bot pedir os slides 1..N sem adivinhar."""
     return _files().encarte_photos(car_id, conn)
+
+
+class StoryEscolhaIn(BaseModel):
+    topo: int | None = None
+    interior: int | None = None
+    fotos: list[int] | None = None
+
+
+def _story_escolha_save(conn, car_id: int, body: StoryEscolhaIn | None):
+    from .services.story_pick import indices_from_payload, save_story_choice
+
+    data = body or StoryEscolhaIn()
+    try:
+        top, interior = indices_from_payload(data.topo, data.interior, data.fotos)
+        ok = save_story_choice(conn, car_id, top, interior)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="Carro não encontrado")
+    return {"ok": True, "carro_id": car_id, "topo": top, "interior": interior}
+
+
+def _story_escolha_clear(conn, car_id: int):
+    from .services.story_pick import clear_story_choice
+
+    if not clear_story_choice(conn, car_id):
+        raise HTTPException(status_code=404, detail="Carro não encontrado")
+    return {"ok": True, "carro_id": car_id, "escolha": None}
+
+
+@router.post("/api/carros/{car_id}/story-escolha", dependencies=[Depends(require_bot)])
+def api_story_escolha(car_id: int, body: StoryEscolhaIn | None = Body(default=None),
+                      conn=Depends(db.get_conn)):
+    """Grava a dupla do story (capa, painel). story.png sem ?photos= passa a usar isso."""
+    return _story_escolha_save(conn, car_id, body)
+
+
+@router.delete("/api/carros/{car_id}/story-escolha", dependencies=[Depends(require_bot)])
+def api_story_escolha_limpar(car_id: int, conn=Depends(db.get_conn)):
+    return _story_escolha_clear(conn, car_id)

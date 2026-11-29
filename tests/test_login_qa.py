@@ -1347,9 +1347,9 @@ def test_sqlite_migration_from_production_schema_with_data(tmp_path, monkeypatch
         assert "users" not in _tables(conn)
         before = _dump(conn, ())
         db.init_db()
-        assert "users" in _tables(conn) and _dump(conn, ("not_sale",)) == before
+        assert "users" in _tables(conn) and _dump(conn, ("not_sale", "story_top", "story_int")) == before
         _seed_scenario(conn)
-        assert _dump(conn, ("not_sale",)) == before                 # carros, custos e despesas intactos
+        assert _dump(conn, ("not_sale", "story_top", "story_int")) == before                 # carros, custos e despesas intactos
     finally:
         conn.close()
 
@@ -1364,9 +1364,9 @@ def test_postgres_migration_from_production_schema_with_data(empty_pg):  # noqa:
     assert "users" not in _tables(conn)
     before = _dump(conn, ())
     db.init_db()
-    assert "users" in _tables(conn) and _dump(conn, ("not_sale",)) == before
+    assert "users" in _tables(conn) and _dump(conn, ("not_sale", "story_top", "story_int")) == before
     _seed_scenario(conn)
-    assert _dump(conn, ("not_sale",)) == before
+    assert _dump(conn, ("not_sale", "story_top", "story_int")) == before
     kinds = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'users'")}
     conn.commit()

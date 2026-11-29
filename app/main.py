@@ -393,7 +393,20 @@ def car_mark_posted(request: Request, car_id: int, tipo: str = Form("feed"),
     return RedirectResponse(_posted_next(car_id, next), status_code=303)
 
 
+from .bot_api import StoryEscolhaIn, _story_escolha_clear, _story_escolha_save  # noqa: E402
 from .ig_api import PublicarIn, run_publish  # noqa: E402
+
+
+@app.post("/carros/{car_id}/story-escolha")
+def story_escolha_save(car_id: int, body: StoryEscolhaIn | None = Body(default=None),
+                       conn=Depends(db.get_conn)):
+    """O Editor grava aqui a dupla do story. A sessão do painel autoriza, não o Bearer."""
+    return _story_escolha_save(conn, car_id, body)
+
+
+@app.delete("/carros/{car_id}/story-escolha")
+def story_escolha_clear(car_id: int, conn=Depends(db.get_conn)):
+    return _story_escolha_clear(conn, car_id)
 
 
 @app.post("/instagram/publicar/{car_id}/feed")
@@ -570,15 +583,17 @@ def story_slug(detail) -> str:
     return zip_filename(detail)[: -len(".zip")] + "-stories"
 
 
-def _story_urls(detail, photos: str | None) -> tuple[str, str]:
+def _story_urls(detail, photos: str | None, conn=None, car_id: int | None = None) -> tuple[str, str]:
     """Stories: `photos` = exatamente 2 índices 0-based (A = principal, B = interior).
-    Sem `photos`: capa + interior da sequência da loja (uma foto só: 0,0)."""
+    Sem `photos`: escolha salva no carro, se for válida. Senão a heurística do painel."""
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
     if photos is None or not photos.strip():
-        from .services.story_pick import story_choice_for_urls
+        from .services.story_pick import resolve_story_choice, story_choice_for_urls
 
-        pick = story_choice_for_urls(detail.photos)
+        pick = (resolve_story_choice(conn, car_id, detail.photos)
+                if conn is not None and car_id is not None
+                else story_choice_for_urls(detail.photos))
         return detail.photos[pick.top], detail.photos[pick.interior]
     parts = [p.strip() for p in photos.split(",")]
     if not all(p.isascii() and p.isdigit() for p in parts):  # só dígitos ASCII: nada de '1_0', vírgula sobrando, '٣'
@@ -624,9 +639,9 @@ def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depen
         ctx["error"] = f"Não foi possível ler o anúncio no site: {exc}"
     else:
         ctx["frames"] = story_frames(story_hides_site_seal(detail))  # padrão do Stories por carro
-        from .services.story_pick import story_choice_for_urls
+        from .services.story_pick import MANUAL, resolve_story_choice
 
-        pick = story_choice_for_urls(detail.photos) if detail.photos else None
+        pick = resolve_story_choice(conn, car.id, detail.photos) if detail.photos else None
         ctx["selected"] = {
             "car": car,
             "detail": detail,
@@ -634,6 +649,7 @@ def editor_car(request: Request, car_id: int, msg: str | None = None, conn=Depen
             "caption": build_caption(detail),
             "story_top": pick.top if pick else 0,
             "story_int": pick.interior if pick else 0,
+            "story_manual": bool(pick and pick.motivo == MANUAL),
         }
     return templates.TemplateResponse(request, "editor.html", ctx)
 
@@ -659,7 +675,7 @@ def encarte_story(car_id: int, photos: str | None = None, price: str | None = No
     parse_manual_price(price)  # 400 antes de raspar
     a_top, a_int = parse_adj(adj_top, "adj_top"), parse_adj(adj_int, "adj_int")
     detail = _with_price(_detail_or_502(_car_or_404(conn, car_id), conn), price)
-    url_top, url_interior = _story_urls(detail, photos)
+    url_top, url_interior = _story_urls(detail, photos, conn, car_id)
     try:
         data = story_png(detail, url_top, url_interior, a_top, a_int)
     except (httpx.HTTPError, OSError) as exc:
@@ -678,9 +694,9 @@ def encarte_photos(car_id: int, conn=Depends(db.get_conn)):
     detail = _detail_or_502(car, conn)
     if not detail.photos:
         raise HTTPException(422, "Anúncio sem fotos")
-    from .services.story_pick import story_choice_for_urls
+    from .services.story_pick import resolve_story_choice
 
-    pick = story_choice_for_urls(detail.photos)
+    pick = resolve_story_choice(conn, car.id, detail.photos)
     return JSONResponse(
         {"car_id": car.id, "name": car.name, "slug": story_slug(detail), "photos": list(detail.photos),
          "default_top": pick.top, "default_int": pick.interior, "story_motivo": pick.motivo,

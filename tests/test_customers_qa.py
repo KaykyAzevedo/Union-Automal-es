@@ -1227,7 +1227,7 @@ def _migration_scenario(conn):
     db.init_db()
     db.init_db()
     assert "customers" in _tables(conn) and _cols(conn, "customers") == CUSTOMER_COLUMNS
-    assert _dump(conn, ()) == before and _users_dump(conn) == staff          # nada da F15 mudou
+    assert _dump(conn, ("story_top", "story_int")) == before and _users_dump(conn) == staff          # nada da F15 mudou
     assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 6     # o seed completou os que faltavam
     conn.commit()
@@ -1245,7 +1245,7 @@ def _migration_scenario(conn):
     db.init_db()
     assert [tuple(r) for r in conn.execute("SELECT * FROM customers ORDER BY id")] == full
     conn.commit()
-    assert _dump(conn, ()) == before and _users_dump(conn) == staff
+    assert _dump(conn, ("story_top", "story_int")) == before and _users_dump(conn) == staff
     v = customers.customers_view(conn, today)
     assert names(v["today"]) == ["Cliente Migrado"] and v["today"][0]["greeted"] and customers.birthdays_today(conn, today) == 1
     conn.commit()

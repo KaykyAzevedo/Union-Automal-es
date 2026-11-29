@@ -114,7 +114,7 @@
           <h2 class="section-title">Fotos do post <span class="pill" id="chosen-count">0 fotos</span></h2>
           <button type="button" class="btn btn-ghost btn-sm" id="reset-photos">↺ Ordem do site</button>
         </div>
-        <p class="muted small">A 1ª foto vira a <b>capa</b>. <span class="hint-fine">Arraste para reordenar, use as setas ou remova as que não quiser.</span><span class="hint-touch">Use as setas ◀ ▶ para reordenar e ✕ para remover.</span></p>
+        <p class="muted small">A 1ª foto da seleção vira a <b>capa com o preço</b>. <span class="hint-fine">Arraste para reordenar, use as setas ou remova as que não quiser.</span><span class="hint-touch">Use as setas ◀ ▶ para reordenar e ✕ para remover.</span></p>
         <p class="ig-warn" id="ig-warn" hidden>ⓘ O Instagram aceita até 20 imagens por post.</p>
         <p class="ig-warn" id="carousel-warn" hidden></p>
         <ol class="photo-strip" id="chosen"></ol>
@@ -225,7 +225,8 @@
           frames: {{ frames | tojson if frames is defined and frames else 'null' }},
           photos: [{% for p in sel.photos %}{"index": {{ p.index | int }}, "url": {{ p.url | tojson }}}{{ "," if not loop.last }}{% endfor %}],
           storyTop: {{ sel.story_top | tojson if sel.story_top is defined else 0 }},
-          storyInt: {{ sel.story_int | tojson if sel.story_int is defined else 0 }}
+          storyInt: {{ sel.story_int | tojson if sel.story_int is defined else 0 }},
+          storyManual: {{ (sel.story_manual if sel.story_manual is defined else false) | tojson }}
         };
       </script>
     {% elif not (error is defined and error) %}
@@ -418,7 +419,7 @@
       carouselWarn.hidden = chosen.length <= CAROUSEL_MAX;
       if (chosen.length > CAROUSEL_MAX) {
         carouselWarn.textContent = 'Esse carro tem ' + chosen.length +
-          ' fotos, só 10 entram no carrossel. As 10 primeiras desta seleção são as que vão. Arraste ou remova para escolher outras.';
+          ' fotos, só 10 entram no carrossel. A 1ª desta seleção vira a capa com o preço. As outras 9 vêm em seguida. Arraste ou remova para escolher quais 10.';
       }
     }
     document.getElementById('others-count').textContent = others.length;
@@ -699,7 +700,7 @@
       button: button,
       statusEl: zipStatus,
       note: chosen.length > CAROUSEL_MAX
-        ? ('Esse carro tem ' + chosen.length + ' fotos, só 10 entram. Vou publicar as 10 primeiras desta seleção.')
+        ? ('Esse carro tem ' + chosen.length + ' fotos, só 10 entram. A 1ª vira a capa com o preço. Vou publicar as 10 primeiras desta seleção.')
         : '',
       body: {
         fotos: chosen.slice(0, 10),
@@ -1153,18 +1154,38 @@
       autoInt = siteOrder.filter(function (i) { return i !== autoTop; })[0];
     }
     var topIdx = autoTop, intIdx = single ? autoTop : autoInt;
-    // escolha salva (compartilhada com o lote): {top, int, adj_top, adj_int}
+    // localStorage é só cache. O servidor é a fonte: se já tem escolha, ela veio em cfg.
+    // Se ainda não tem e o navegador guardou uma, sobe agora.
     var LS_KEY = 'story:' + cfg.carId, ADJ_RE = /^\d(\.\d+)?,\d(\.\d+)?,\d(\.\d+)?$/;
     var saved = {};
     try { saved = JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch (e) { saved = {}; }
-    if (urlOf[saved.top] !== undefined && urlOf[saved.int] !== undefined && (single || saved.top !== saved.int)) {
+    var uploadCache = false;
+    if (!cfg.storyManual && urlOf[saved.top] !== undefined && urlOf[saved.int] !== undefined && (single || saved.top !== saved.int)) {
       topIdx = saved.top; intIdx = saved.int;
-    } else { saved = {}; }
-    function saveChoice() {
+      uploadCache = true;
+    }
+    var saveTimer = null;
+    function writeCache() {
       try {
         localStorage.setItem(LS_KEY, JSON.stringify({ top: topIdx, int: intIdx, adj_top: adjTopStr, adj_int: adjIntStr }));
       } catch (e) {}
     }
+    function persistServer() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () {
+        fetch('/carros/' + cfg.carId + '/story-escolha', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ topo: topIdx, interior: intIdx })
+        }).catch(function () {});
+      }, 350);
+    }
+    function saveChoice() {
+      writeCache();
+      persistServer();
+    }
+    if (uploadCache) persistServer();
     var blob = null, objUrl = null, ctrl = null, tok = 0, sTimer = null;
     var adjTopStr = null, adjIntStr = null, prevTop = topIdx, prevInt = intIdx;
     var advTop = makeAdjuster(document.getElementById('adj-top'), {
@@ -1429,6 +1450,12 @@
   function save(id) {
     var d = info[id]; if (!d || d.state !== 'ok') return;
     try { localStorage.setItem('story:' + id, JSON.stringify({ top: d.top, int: d.int, adj_top: d.adjTop, adj_int: d.adjInt })); } catch (e) {}
+    fetch('/carros/' + id + '/story-escolha', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ topo: d.top, interior: d.int })
+    }).catch(function () {});
   }
   function fetchJson(url) {
     return fetch(url, { credentials: 'same-origin' }).then(function (r) {
@@ -1442,13 +1469,20 @@
     return fetchJson('/encarte/' + id + '/photos.json').then(function (j) {
       var n = j.photos.length, sv = saved(id);
       function ok(i) { return Number.isInteger(i) && i >= 0 && i < n; }
-      var top = ok(sv.top) ? sv.top : (j.default_top || 0);
-      var int = ok(sv.int) ? sv.int : (j.default_int || 0);
-      if (n > 1 && top === int) { top = j.default_top || 0; int = j.default_int || 1; }
-      var useAdj = ok(sv.top) && ok(sv.int) && sv.top === top && sv.int === int;
-      info[id] = { state: 'ok', photos: j.photos, slug: j.slug || ('carro-' + id), name: j.name || names[id], top: top, int: int,
+      var top, intIdxBatch;
+      if (j.story_motivo === 'escolha manual' && ok(j.default_top) && ok(j.default_int)) {
+        top = j.default_top; intIdxBatch = j.default_int;
+      } else {
+        top = ok(sv.top) ? sv.top : (j.default_top || 0);
+        intIdxBatch = ok(sv.int) ? sv.int : (j.default_int || 0);
+        if (n > 1 && top === intIdxBatch) { top = j.default_top || 0; intIdxBatch = j.default_int || 1; }
+      }
+      var useAdj = ok(sv.top) && ok(sv.int) && sv.top === top && sv.int === intIdxBatch;
+      var fromCache = j.story_motivo !== 'escolha manual' && ok(sv.top) && ok(sv.int) && (n < 2 || sv.top !== sv.int);
+      info[id] = { state: 'ok', photos: j.photos, slug: j.slug || ('carro-' + id), name: j.name || names[id], top: top, int: intIdxBatch,
         adjTop: useAdj && ADJ_RE.test(sv.adj_top || '') ? sv.adj_top : null,
         adjInt: useAdj && ADJ_RE.test(sv.adj_int || '') ? sv.adj_int : null, open: false };
+      if (fromCache) save(id);
     }).catch(function (err) {
       info[id] = { state: 'error', err: why(err) };
     }).then(function () { renderRow(id); updateButtons(); });
