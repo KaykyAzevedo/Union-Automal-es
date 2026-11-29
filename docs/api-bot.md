@@ -297,18 +297,27 @@ curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
 
 Reusam a geração do Editor (mesmos query params opcionais: `photos`, `price`, `adj_cover`,
 `adj_top`, `adj_int`). Sem `photos`, o encarte usa todas as fotos na ordem do site.
-O story, sem `photos`, usa a **foto principal** (a primeira, a frente) e a **foto do interior**
-escolhida pela ordem da loja: volta externa, porta aberta, depois o painel aberto.
+O story, sem `photos`, usa a **foto principal** (a primeira, a frente) e o **painel**.
+A escolha olha a imagem: o painel é o primeiro quadro, a partir do 4º, em que o topo
+está bem mais claro que a parte de baixo (para-brisa contra o assoalho). A porta
+aberta e o close do volante ficam de fora. Se a foto não abrir, cai na conta pelo
+tamanho da galeria:
 
-| Fotos no anúncio | Interior (0-based) | O que é, na sessão da loja |
-|---|---|---|
-| 1 | 0 | a única foto, nas duas posições |
-| 2 a 7 | a do meio | galeria curta, sem a sequência completa |
-| 8 a 10 | 6 | 5 externas, pula a porta, painel |
-| 11 ou 12 | 7 | 6 externas, pula a porta, painel |
-| 13 ou mais | 8 | 7 externas, pula a porta, painel |
+| Fotos no anúncio | Interior (0-based), só no fallback |
+|---|---|
+| 1 | 0, a mesma nas duas posições |
+| 2 a 7 | a do meio |
+| 8 a 10 | 6 |
+| 11 ou 12 | 7 |
+| 13 ou mais | 8 |
 
-Conferido no estoque real (nov/2026): Tracker 11 fotos → interior 7; BMW 320i e Audi A5 12 fotos → 7; Corolla 10 fotos → 6; RAV4 14 fotos → 8. O Editor já abre com essa dupla marcada; dá para trocar. `?photos=0,3` (0-based) força principal e interior.
+`?photos=0,3` (0-based) força principal e interior. No Editor, a escolha feita na
+tela fica salva naquele navegador e é a que vai na publicação.
+
+O primeiro slide de um carro, numa instância fria da Vercel, junta o import do
+Pillow e das fontes, o download da foto e a renderização. Um slide chegou a levar
+cerca de 10 s. Os seguintes reusam o cache da foto e o da arte. Separar o import
+não encolhe esse primeiro slide, porque é ele que precisa do Pillow.
 
 O plano Hobby da Vercel corta a resposta em **4,5 MB**. Um slide cabe (~1,6 MB); o ZIP de
 um anúncio com muitas fotos não. Na Vercel, ZIP acima do limite responde `413` em JSON em

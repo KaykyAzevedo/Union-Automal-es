@@ -476,6 +476,8 @@ details[open] > .picker-summary::after { content: "\25B4"; }
 }
 .tile-btn:hover:not(:disabled) { background: var(--primary); }
 .tile-btn:disabled { opacity: .3; cursor: default; }
+.photo-tile.is-cut { opacity: .45; }
+.photo-tile.is-cut .tile-label { background: var(--warn, #b45309); }
 .photo-tile.is-other { cursor: pointer; border-style: dashed; }
 .photo-tile.is-other img { opacity: .75; }
 .photo-tile.is-other:hover img { opacity: 1; }
