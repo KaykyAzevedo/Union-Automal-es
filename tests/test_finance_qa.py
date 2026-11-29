@@ -159,7 +159,7 @@ def test_equipe_routes_are_exactly_the_contract():
 def test_staff_reaches_only_team_area(staff, site, two_cars, conn):
     reached, blocked = set(), set()
     for method, path in all_routes():
-        if path in PUBLIC or path.startswith(("/static/", "/cron/")):
+        if path in PUBLIC or path.startswith(("/static/", "/cron/", "/api/instagram/midia/")):
             continue
         r = staff.request(method, path, follow_redirects=False)
         barred = (r.status_code == 303 and r.headers.get("location") == "/equipe") if method == "GET" \

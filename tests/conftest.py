@@ -23,7 +23,8 @@ os.environ["UNION_DISABLE_NOTIFY"] = "1"
 os.environ["UNION_DISABLE_LISTED_AT"] = "1"  # sem HEAD de fotos na rede (liga só em test_listed_at_enrich)
 for _var in ("UNION_MOCK_SCRAPER", "DATABASE_URL", "POSTGRES_URL", "DATABASE_URL_UNPOOLED",
              "POSTGRES_URL_NON_POOLING", "VERCEL", "APP_PASSWORD", "SESSION_SECRET",
-             "CRON_SECRET", "WHATSAPP_PHONE", "CALLMEBOT_APIKEY", "APP_URL", "BOT_API_TOKEN"):
+             "CRON_SECRET", "WHATSAPP_PHONE", "CALLMEBOT_APIKEY", "APP_URL", "BOT_API_TOKEN",
+             "IG_ACCESS_TOKEN", "IG_USER_ID", "IG_GRAPH_VERSION"):
     os.environ.pop(_var, None)
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()

@@ -50,12 +50,21 @@
     </span>
     <span class="car-actions">
       {% if car.active %}<a class="btn btn-accent btn-sm" href="/editor/{{ car.id }}" title="Gerar encarte">🖼 Gerar encarte</a>{% endif %}
-      {% if car.active and not car.sold and not car.posted %}
-      <form method="post" action="/carros/{{ car.id }}/postado" data-loading-text="Salvando…">
-        <input type="hidden" name="tipo" value="feed">
-        <input type="hidden" name="next" value="/cars">
-        <button type="submit" class="btn btn-success btn-sm" title="O mesmo status do botão Feito. Baixar o encarte não marca como postado.">✓ Marcar postado</button>
-      </form>
+      {% if car.active and not car.sold %}
+        {% if car.posted %}
+        <span class="btn btn-success btn-sm is-marked" aria-disabled="true">✓ Postado</span>
+        {% else %}
+        <form method="post" action="/carros/{{ car.id }}/postado" data-loading-text="Salvando…">
+          <input type="hidden" name="tipo" value="feed">
+          <input type="hidden" name="next" value="/cars">
+          <button type="submit" class="btn btn-warn btn-sm" aria-pressed="false" title="Ainda não postado. O mesmo status do botão Feito. Baixar o encarte não marca como postado.">Marcar postado</button>
+        </form>
+        {% endif %}
+        {% if car.photo_url %}
+        <button type="button" class="btn btn-accent btn-sm" data-ig-publish="feed" data-car="{{ car.id }}">Publicar no Feed</button>
+        <button type="button" class="btn btn-accent btn-sm" data-ig-publish="story" data-car="{{ car.id }}">Publicar Story</button>
+        <span class="ig-row-status" data-ig-status hidden></span>
+        {% endif %}
       {% endif %}
       <a class="btn btn-ghost btn-sm" href="{{ car.url }}" target="_blank" rel="noopener">Anúncio ↗</a>
     </span>
@@ -91,6 +100,7 @@
     if (/[?&]msg=/.test(location.search) && history.replaceState) history.replaceState(null, '', location.pathname);
   })();
 </script>
+<script src="/static/ig-publish.js"></script>
 {% else %}
 <div class="empty">
   <div class="empty-icon">🚗</div>

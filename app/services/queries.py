@@ -14,7 +14,8 @@ _TICKET_SQL = f"""SELECT t.id AS t_id, t.created_at AS t_created_at, t.status AS
                          t.done_at AS t_done_at, {_CAR_COLS}
                   FROM tickets t JOIN cars c ON c.id = t.car_id"""
 _ALERT_SQL = f"""SELECT a.id AS a_id, a.created_at AS a_created_at, a.old_price_cents,
-                        a.new_price_cents, a.dismissed, {_CAR_COLS}
+                        a.new_price_cents, a.dismissed, a.posted_at AS a_posted_at,
+                        a.art_updated_at AS a_art_at, {_CAR_COLS}
                  FROM price_alerts a JOIN cars c ON c.id = a.car_id"""
 _SOLD_SQL = f"""SELECT s.id AS s_id, s.created_at AS s_created_at, s.dismissed AS s_dismissed, {_CAR_COLS}
                 FROM sold_alerts s JOIN cars c ON c.id = s.car_id"""
@@ -28,7 +29,8 @@ def _ticket(row: sqlite3.Row) -> Ticket:
 def _alert(row: sqlite3.Row) -> PriceAlert:
     return PriceAlert(id=row["a_id"], created_at=from_iso(row["a_created_at"]),
                       old_price_cents=row["old_price_cents"], new_price_cents=row["new_price_cents"],
-                      dismissed=bool(row["dismissed"]), car=Car.from_row(row))
+                      dismissed=bool(row["dismissed"]), car=Car.from_row(row),
+                      posted_at=from_iso(row["a_posted_at"]), art_updated_at=from_iso(row["a_art_at"]))
 
 
 def _sold(row: sqlite3.Row) -> SoldAlert:

@@ -58,9 +58,12 @@ ADMIN_USERNAMES = ("", "admin", LEGACY_USERNAME)
 SHARED_USERNAMES = ("", "equipe", LEGACY_USERNAME)
 
 # Caminhos que não exigem login (/cron/* tem o próprio Bearer CRON_SECRET).
-# A API do bot (/api/fila, /api/carros/, /api/alertas-preco/, /api/vendidos/) NÃO está
-# aqui: ela tem Bearer próprio (BOT_API_TOKEN) e o cookie de sessão não a abre.
-PUBLIC_PREFIXES = ("/static/", "/cron/")
+# A API do bot (/api/fila, /api/carros/, /api/alertas-preco/, /api/vendidos/,
+# /api/instagram/publicar e /status) NÃO está aqui: ela tem Bearer próprio
+# (BOT_API_TOKEN) e o cookie de sessão não a abre.
+# /api/instagram/midia/ é pública de propósito: a Graph API baixa o JPEG sem Bearer.
+# A autorização dessa URL é o HMAC na query, com expiração curta.
+PUBLIC_PREFIXES = ("/static/", "/cron/", "/api/instagram/midia/")
 PUBLIC_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
 # Únicos caminhos (além dos públicos) liberados para a equipe.
 STAFF_HOME = "/equipe"

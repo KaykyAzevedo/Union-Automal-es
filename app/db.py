@@ -83,7 +83,9 @@ CREATE TABLE IF NOT EXISTS price_alerts (
     old_price_cents  INTEGER NOT NULL,
     new_price_cents  INTEGER NOT NULL,
     created_at       TEXT NOT NULL,
-    dismissed        INTEGER NOT NULL DEFAULT 0
+    dismissed        INTEGER NOT NULL DEFAULT 0,
+    posted_at        TEXT,                       -- post do novo preco no Instagram
+    art_updated_at   TEXT                        -- artes e posts ja com o preco novo
 );
 
 CREATE TABLE IF NOT EXISTS sold_alerts (
@@ -155,9 +157,11 @@ CREATE INDEX IF NOT EXISTS ix_customers_birthday ON customers(birth_month, birth
 CREATE TABLE IF NOT EXISTS car_posts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     car_id     INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL,             -- feed | story
-    posted_at  TEXT NOT NULL,             -- instante do post (America/Sao_Paulo)
-    origin     TEXT NOT NULL              -- api | painel
+    kind        TEXT NOT NULL,            -- feed | story
+    posted_at   TEXT NOT NULL,            -- instante do post (America/Sao_Paulo)
+    origin      TEXT NOT NULL,            -- api | painel
+    ig_media_id TEXT,                     -- id da mídia na Graph API, quando publicou por aqui
+    permalink   TEXT                      -- URL do post no Instagram
 );
 CREATE INDEX IF NOT EXISTS ix_car_posts_car ON car_posts(car_id, posted_at);
 """
@@ -230,6 +234,10 @@ MIGRATIONS = [
     ("cars", "cost_cents", "INTEGER"),
     ("cars", "sale_price_cents", "INTEGER"),
     ("cars", "not_sale", "INTEGER NOT NULL DEFAULT 0"),
+    ("price_alerts", "posted_at", "TEXT"),
+    ("price_alerts", "art_updated_at", "TEXT"),
+    ("car_posts", "ig_media_id", "TEXT"),
+    ("car_posts", "permalink", "TEXT"),
 ]
 
 
