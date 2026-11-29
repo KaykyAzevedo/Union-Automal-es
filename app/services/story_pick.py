@@ -167,6 +167,30 @@ def resolve_story_choice(conn, car_id: int, urls: list[str]) -> StoryChoice:
     return story_choice_for_urls(urls)
 
 
+def gallery_length(conn, car_id: int) -> int | None:
+    """Quantas fotos o anúncio tem agora. None se o carro não existe ou a página não abriu.
+
+    Site fora do ar não deve impedir gravar: a leitura é que ignora um índice que
+    não cabe mais na galeria.
+    """
+    from ..encarte import source as encarte_source
+    from ..scraper import ScraperError
+    from . import queries
+    from .finance import valid_id
+
+    if not valid_id(car_id):
+        return None
+    car = queries.get_car(conn, car_id)
+    if car is None:
+        return None
+    try:
+        detail = encarte_source.get_detail(car, conn)
+    except ScraperError:
+        log.warning("story: galeria do carro %s indisponível; a escolha entra mesmo assim", car_id)
+        return None
+    return len(detail.photos or [])
+
+
 def _check_indices(top: int, interior: int) -> None:
     if isinstance(top, bool) or isinstance(interior, bool):
         raise ValueError("índice inválido")
@@ -185,6 +209,9 @@ def save_story_choice(conn, car_id: int, top: int, interior: int) -> bool:
         return False
     if conn.execute("SELECT 1 FROM cars WHERE id = ?", (car_id,)).fetchone() is None:
         return False
+    n = gallery_length(conn, car_id)
+    if n is not None and (top >= n or interior >= n):
+        raise ValueError(f"o índice não existe neste anúncio ({n} fotos)")
     conn.execute(
         "UPDATE cars SET story_top = ?, story_int = ? WHERE id = ?",
         (top, interior, car_id),

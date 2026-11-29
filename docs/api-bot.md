@@ -338,10 +338,13 @@ curl -sS -X DELETE -H "Authorization: Bearer $BOT_API_TOKEN" \
   https://union-automal-es.vercel.app/api/carros/12/story-escolha
 ```
 
-`400` se o índice é negativo, passa de 59, ou as duas fotos são iguais (exceto
-`0,0` num anúncio de uma foto só). `404` se o carro não existe. O painel grava
-a mesma coisa em `POST` e `DELETE /carros/{id}/story-escolha`, com a sessão do
-admin. O Editor chama esse POST quando a foto do story muda.
+`400` se o índice é negativo, passa de 59, as duas fotos são iguais (exceto
+`0,0` num anúncio de uma foto só), ou o índice não existe na galeria daquele
+anúncio (`o índice não existe neste anúncio (N fotos)`). Nesse último caso nada
+é gravado. Se a página da loja não abrir, o POST aceita do mesmo jeito e o
+`fotos.json` volta à heurística quando o índice não cabe. `404` se o carro não
+existe. O painel grava a mesma coisa em `POST` e `DELETE /carros/{id}/story-escolha`,
+com a sessão do admin. O Editor chama esse POST quando a foto do story muda.
 
 No carrossel do feed, só 10 fotos entram. A primeira da seleção é a capa, a que
 leva o preço. As nove seguintes vêm depois. O aviso do Editor diz isso quando
