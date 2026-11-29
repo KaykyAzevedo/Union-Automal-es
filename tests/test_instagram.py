@@ -407,6 +407,25 @@ def test_no_photos_graph_error_timeout_and_quota_do_not_mark(client, ig_env, car
     assert len(_publishes(ig_env)) == before
 
 
+def test_simular_ignores_already_posted_and_does_not_mark(client, ig_env, car, conn, offline_render):
+    new_id, old_id = _seed_pending(car, conn)
+    headers = _auth()
+    assert client.post(f"/api/carros/{new_id}/postado", headers=headers, json={"tipo": "feed"}).status_code == 200
+    assert client.post(f"/api/carros/{new_id}/postado", headers=headers, json={"tipo": "story"}).status_code == 200
+    before = list(_posts(conn, new_id))
+    feed = client.post(f"/api/instagram/publicar/{new_id}/feed?simular=true", headers=headers, json={"fotos": [0]})
+    story = client.post(f"/api/instagram/publicar/{new_id}/story?simular=true", headers=headers, json={})
+    legacy = client.post(f"/api/instagram/publicar/{old_id}/feed?simular=true", headers=headers, json={"fotos": [0]})
+    for response in (feed, story, legacy):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["simulado"] is True and body["postado"] is False and "ig_media_id" not in body
+    assert list(_posts(conn, new_id)) == before
+    assert _publishes(ig_env) == []
+    real = client.post(f"/api/instagram/publicar/{new_id}/feed", headers=headers, json={"fotos": [0]})
+    assert real.status_code == 409
+
+
 def test_simular_does_not_publish_and_serves_signed_jpeg(client, bot_env, car, conn, offline_render, monkeypatch):
     new_id, _old = _seed_pending(car, conn)
     called = {"n": 0}
@@ -488,6 +507,7 @@ def test_missing_ig_env_is_503_and_ui_has_the_real_warning(client, bot_env, car,
     assert _posted(conn, new_id) == 0
     editor = client.get(f"/editor/{new_id}").text
     assert "Publicar no Feed" in editor and "Publicar Story" in editor
+    assert 'id="ig-feed-bar"' in editor and 'id="ig-story-bar"' in editor
     assert "/static/ig-publish.js" in editor
     script = client.get("/static/ig-publish.js").text
     assert "Isso vai publicar de verdade no @union_veiculos" in script

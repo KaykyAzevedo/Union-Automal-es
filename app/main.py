@@ -709,6 +709,8 @@ def encarte_zip(car_id: int, photos: str | None = None, price: str | None = None
 def encarte_caption(car_id: int, price: str | None = None, conn=Depends(db.get_conn)):
     parse_manual_price(price)
     detail = _with_price(_detail_or_502(_car_or_404(conn, car_id), conn), price)
+    if not detail.photos:
+        raise HTTPException(422, "Anúncio sem fotos")
     return PlainTextResponse(build_caption(detail), media_type="text/plain; charset=utf-8")
 
 

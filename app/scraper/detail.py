@@ -94,22 +94,42 @@ def _is_real_photo(src: str) -> bool:
     return not any(marker in src.lower() for marker in PLACEHOLDER_PHOTO_MARKERS)
 
 
+def _best_photo(img, base_url: str) -> str | None:
+    """Uma URL por `<img>`. data-src primeiro: no Swiper o src pode ser placeholder."""
+    for attr in ("data-src", "src"):
+        raw = (img.get(attr) or "").strip()
+        if not raw:
+            continue
+        absolute = urljoin(base_url + "/", raw)
+        if _is_real_photo(absolute):
+            return absolute
+    return None
+
+
+def _dedupe(urls: list[str | None]) -> list[str]:
+    photos: list[str] = []
+    for url in urls:
+        if url and url not in photos:
+            photos.append(url)
+    return photos
+
+
 def _parse_photos(soup: BeautifulSoup, base_url: str) -> list[str]:
-    candidates = [img.get("src") for img in soup.select(".additional-images img.fotoSlide")]
+    """Galeria na ordem do site, sem repetir URL.
+
+    Layout antigo: foto em destaque e depois `img.fotoSlide`. Layout novo (vd-modern):
+    `img.swiper-image`. Sem galeria não usamos o `og:image` sozinho — senão o story
+    colocaria a mesma foto em cima e embaixo.
+    """
+    old_imgs = []
     featured = soup.select_one(".featured-image img")
     if featured is not None:
-        candidates.insert(0, featured.get("src"))  # principal primeiro; dedupe abaixo
-    og = soup.find("meta", attrs={"property": "og:image"})
-    if og is not None:
-        candidates.append(og.get("content"))
-    photos: list[str] = []
-    for src in candidates:
-        if not src or not src.strip():
-            continue
-        absolute = urljoin(base_url + "/", src.strip())
-        if _is_real_photo(absolute) and absolute not in photos:
-            photos.append(absolute)
-    return photos
+        old_imgs.append(featured)
+    old_imgs.extend(soup.select(".additional-images img.fotoSlide"))
+    gallery = _dedupe(_best_photo(img, base_url) for img in old_imgs)
+    if gallery:
+        return gallery
+    return _dedupe(_best_photo(img, base_url) for img in soup.select("img.swiper-image"))
 
 
 def _parse_specs(soup: BeautifulSoup) -> dict[str, str]:
@@ -119,23 +139,30 @@ def _parse_specs(soup: BeautifulSoup) -> dict[str, str]:
         value = li.select_one(".info_destaque")
         if label and value:
             specs[_clean(label.get_text()).lower()] = _clean(value.get_text(" "))
+    if specs:
+        return specs
+    for spec in soup.select(".vd-specs .vd-spec"):
+        label = spec.select_one("small")
+        value = spec.select_one("strong")
+        if label and value:
+            specs[_clean(label.get_text()).lower()] = _clean(value.get_text(" "))
     return specs
 
 
 def _parse_options(soup: BeautifulSoup) -> list[str]:
     options: list[str] = []
-    for li in soup.select("#vehicle-add-features ul.add-features-list li"):
+    nodes = soup.select("#vehicle-add-features ul.add-features-list li")
+    if not nodes:
+        # Características primeiro, Opcionais depois: as duas listas são vd-feature-grid.
+        nodes = soup.select(".vd-card ul.vd-feature-grid li")
+    for li in nodes:
         text = _clean(li.get_text(" "))
         if text and text not in options:
             options.append(text)
     return options
 
 
-def _parse_info_text(soup: BeautifulSoup) -> str | None:
-    """Texto de "Informações do Veículo", sem o título e sem linhas vazias ou só com '.'."""
-    block = soup.select_one("#vehicle-overview")
-    if block is None:
-        return None
+def _lines_from_block(block) -> str | None:
     block = BeautifulSoup(str(block), "html.parser")  # cópia: não mexer no soup original
     for strong in block.find_all("strong"):
         if _clean(strong.get_text()).lower().startswith("informações do veículo"):
@@ -145,6 +172,35 @@ def _parse_info_text(soup: BeautifulSoup) -> str | None:
     lines = [_clean(line) for line in block.get_text().split("\n")]
     lines = [line for line in lines if line and set(line) - set(". ")]
     return "\n".join(lines) or None
+
+
+def _parse_info_text(soup: BeautifulSoup) -> str | None:
+    """Texto de "Informações" / "Sobre este Veículo", sem o título e sem linhas vazias."""
+    block = soup.select_one("#vehicle-overview") or soup.select_one(".vd-about")
+    if block is None:
+        return None
+    return _lines_from_block(block)
+
+
+def _parse_title(soup: BeautifulSoup) -> tuple[str, str] | None:
+    """(marca e modelo, versão com o ano no fim) ou None se a página não tem título.
+
+    Antigo: `h2.post-title` com `<strong>` + o resto. Novo: `h1.vd-title` + `p.vd-subtitle`.
+    """
+    title_tag = soup.select_one("h2.post-title") or soup.select_one(".title-Veiculo h2")
+    if title_tag is not None:
+        strong = title_tag.find("strong")
+        brand_model = _clean(strong.get_text(" ")) if strong else ""
+        rest = _clean(" ".join(t for t in title_tag.find_all(string=True, recursive=False)))
+        if not brand_model:
+            brand_model, rest = rest, ""
+        if brand_model or rest:
+            return brand_model, rest
+    title = soup.select_one("h1.vd-title")
+    if title is None:
+        return None
+    subtitle = soup.select_one("p.vd-subtitle")
+    return _clean(title.get_text(" ")), _clean(subtitle.get_text(" ")) if subtitle else ""
 
 
 def armor_company_display(raw: str) -> str:
@@ -184,9 +240,10 @@ def parse_detail(html: str, url: str) -> CarDetail:
     que redireciona para /Veiculos).
     """
     soup = BeautifulSoup(html, "html.parser")
-    title_tag = soup.select_one("h2.post-title") or soup.select_one(".title-Veiculo h2")
-    if title_tag is None:
+    parsed_title = _parse_title(soup)
+    if parsed_title is None:
         raise ScraperError(f"página de detalhe sem título — anúncio removido ou layout mudou: {url}")
+    brand_model, rest = parsed_title
 
     path_match = _DETAIL_PATH_RE.search(urlsplit(url).path)
     slug = path_match.group(1) if path_match else None
@@ -197,12 +254,8 @@ def parse_detail(html: str, url: str) -> CarDetail:
     if not external_id:
         raise ScraperError(f"não achei o id do anúncio em {url}")
 
-    # <h2><strong>CHEVROLET TRACKER </strong><br/>1.0 TURBO FLEX LTZ AUTOMÁTICO 2026</h2>
-    strong = title_tag.find("strong")
-    brand_model = _clean(strong.get_text(" ")) if strong else ""
-    rest = _clean(" ".join(t for t in title_tag.find_all(string=True, recursive=False)))
-    if not brand_model:
-        brand_model, rest = rest, ""
+    # Antigo: <h2><strong>CHEVROLET TRACKER </strong><br/>1.0 TURBO ... 2026</h2>
+    # Novo: h1 "JEEP COMPASS" + subtítulo "1.3 T270 ... 2025"
     version = _YEAR_SUFFIX_RE.sub("", rest)
     title_year = _YEAR_SUFFIX_RE.search(rest)
 

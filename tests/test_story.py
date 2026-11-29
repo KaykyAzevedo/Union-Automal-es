@@ -299,7 +299,10 @@ def test_route_photo_download_fails_502(client, cars, scrape, photo_fetch):
 
 
 def test_route_car_without_photos_422(client, cars, scrape):
-    assert client.get(f"/encarte/{cars['5555997']}/story.png").status_code == 422
+    cid = cars["5555997"]
+    assert client.get(f"/encarte/{cid}/story.png").status_code == 422
+    assert client.get(f"/encarte/{cid}/photos.json").status_code == 422
+    assert client.get(f"/encarte/{cid}/caption.txt").status_code == 422
 
 
 def test_route_cached_no_second_render(client, cars, scrape, photo_fetch):
