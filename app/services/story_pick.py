@@ -12,8 +12,10 @@ A porta ainda mostra a oficina clara; o close do volante vem depois e não é o
 primeiro quadro assim.
 
 Se a foto não abrir, vale a regra antiga pelo tamanho da galeria. Uma foto só
-ocupa as duas posições. `?photos=` (índices 0-based) substitui esta escolha, e
-a escolha salva no navegador do Editor também.
+ocupa as duas posições. `?photos=` (índices 0-based) substitui esta escolha.
+A escolha gravada no carro (`cars.story_top` / `story_int`) também: se os dois
+índices ainda cabem na galeria, ela vence a heurística. O localStorage do
+Editor é só cache dessa escolha.
 """
 from __future__ import annotations
 
@@ -27,6 +29,10 @@ COCKPIT_GAP = 52.0
 # A conta não muda enquanto a URL da foto for a mesma. Evita baixar a galeria de novo
 # a cada story.png / fotos.json na mesma instância.
 _GAP_CACHE: dict[str, float] = {}
+# Resultado da heurística para a mesma sequência de URLs (fotos.json repetido fica barato).
+_CHOICE_CACHE: dict[tuple[str, ...], StoryChoice] = {}
+MANUAL = "escolha manual"
+_MAX_INDEX = 59
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,10 @@ def story_choice_for_urls(urls: list[str]) -> StoryChoice:
     n = len(urls)
     if n < 4:
         return story_choice(n)
+    key = tuple(urls)
+    cached = _CHOICE_CACHE.get(key)
+    if cached is not None:
+        return cached
     from ..encarte.photos import load_photo
 
     try:
@@ -116,8 +126,90 @@ def story_choice_for_urls(urls: list[str]) -> StoryChoice:
         return story_choice(n)
     found = interior_from_gaps([_GAP_CACHE[url] for url in urls])
     if found is None:
-        return story_choice(n)
-    return StoryChoice(
-        0, found,
-        "painel: o para-brisa está claro e a parte de baixo do quadro está escura",
+        choice = story_choice(n)
+    else:
+        choice = StoryChoice(
+            0, found,
+            "painel: o para-brisa está claro e a parte de baixo do quadro está escura",
+        )
+    _CHOICE_CACHE[key] = choice
+    return choice
+
+
+def _pair_ok(top: int, interior: int, n: int) -> bool:
+    if n <= 0 or not (0 <= top < n and 0 <= interior < n):
+        return False
+    if n == 1:
+        return (top, interior) == (0, 0)
+    return top != interior
+
+
+def saved_story_choice(conn, car_id: int, n: int) -> StoryChoice | None:
+    """Escolha gravada no carro, se os dois índices ainda cabem na galeria atual."""
+    if n <= 0:
+        return None
+    row = conn.execute(
+        "SELECT story_top, story_int FROM cars WHERE id = ?", (car_id,)
+    ).fetchone()
+    if row is None or row["story_top"] is None or row["story_int"] is None:
+        return None
+    top, interior = int(row["story_top"]), int(row["story_int"])
+    if not _pair_ok(top, interior, n):
+        return None
+    return StoryChoice(top, interior, MANUAL)
+
+
+def resolve_story_choice(conn, car_id: int, urls: list[str]) -> StoryChoice:
+    """Manual salva, se for válida. Senão a heurística (e o tamanho, se a foto não abrir)."""
+    saved = saved_story_choice(conn, car_id, len(urls))
+    if saved is not None:
+        return saved
+    return story_choice_for_urls(urls)
+
+
+def _check_indices(top: int, interior: int) -> None:
+    if isinstance(top, bool) or isinstance(interior, bool):
+        raise ValueError("índice inválido")
+    if not (0 <= top <= _MAX_INDEX and 0 <= interior <= _MAX_INDEX):
+        raise ValueError("índice fora da faixa")
+    if top == interior and (top, interior) != (0, 0):
+        raise ValueError("as duas fotos precisam ser diferentes")
+
+
+def save_story_choice(conn, car_id: int, top: int, interior: int) -> bool:
+    """Grava a dupla do story. False se o carro não existe."""
+    from .finance import valid_id
+
+    _check_indices(top, interior)
+    if not valid_id(car_id):
+        return False
+    if conn.execute("SELECT 1 FROM cars WHERE id = ?", (car_id,)).fetchone() is None:
+        return False
+    conn.execute(
+        "UPDATE cars SET story_top = ?, story_int = ? WHERE id = ?",
+        (top, interior, car_id),
     )
+    conn.commit()
+    return True
+
+
+def indices_from_payload(topo: int | None, interior: int | None, fotos: list[int] | None) -> tuple[int, int]:
+    if fotos is not None:
+        if (len(fotos) != 2 or any(isinstance(item, bool) or not isinstance(item, int) for item in fotos)):
+            raise ValueError("fotos deve ter dois índices, ex.: [0, 7]")
+        topo, interior = fotos
+    if topo is None or interior is None or isinstance(topo, bool) or isinstance(interior, bool):
+        raise ValueError("informe topo e interior")
+    return int(topo), int(interior)
+
+
+def clear_story_choice(conn, car_id: int) -> bool:
+    from .finance import valid_id
+
+    if not valid_id(car_id):
+        return False
+    if conn.execute("SELECT 1 FROM cars WHERE id = ?", (car_id,)).fetchone() is None:
+        return False
+    conn.execute("UPDATE cars SET story_top = NULL, story_int = NULL WHERE id = ?", (car_id,))
+    conn.commit()
+    return True

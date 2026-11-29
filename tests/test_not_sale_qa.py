@@ -520,8 +520,8 @@ def test_schema_comments_have_no_semicolon_and_split_cleanly():
 
 
 OLD = {  # schema → colunas de cars que ele ainda não tem
-    "schema_1634fa5.sql": ("brand", "cost_cents", "sale_price_cents", "not_sale"),
-    "schema_6a50942.sql": ("not_sale",),
+    "schema_1634fa5.sql": ("brand", "cost_cents", "sale_price_cents", "not_sale", "story_top", "story_int"),
+    "schema_6a50942.sql": ("not_sale", "story_top", "story_int"),
 }
 TS = "2026-09-01T10:00:00-03:00"
 OLD_CARS = [

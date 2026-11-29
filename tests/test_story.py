@@ -18,13 +18,15 @@ SIZE = (1080, 1920)
 
 @pytest.fixture(autouse=True)
 def _clear_story_cache():
-    from app.services.story_pick import _GAP_CACHE
+    from app.services.story_pick import _CHOICE_CACHE, _GAP_CACHE
 
     render._STORY_CACHE.clear()
     _GAP_CACHE.clear()
+    _CHOICE_CACHE.clear()
     yield
     render._STORY_CACHE.clear()
     _GAP_CACHE.clear()
+    _CHOICE_CACHE.clear()
 
 
 def car(**kw):
@@ -663,3 +665,124 @@ def test_editor_and_photos_json_use_armored_frames(client, cars, scrape, monkeyp
     assert client.get(f"/editor/{cid}").status_code == 200
     assert captured["frames"] == render.story_frames(True)
     assert client.get(f"/encarte/{cid}/photos.json").json()["frames"] == render.story_frames(True)
+
+
+# --- escolha manual do story, gravada no carro --------------------------------
+
+def test_story_choice_columns_are_migrated():
+    from app import db
+
+    assert ("cars", "story_top", "INTEGER") in db.MIGRATIONS
+    assert ("cars", "story_int", "INTEGER") in db.MIGRATIONS
+    assert "story_top" in db.SCHEMA and "story_int" in db.SCHEMA
+
+
+def test_saved_choice_drives_photos_json_and_story_without_scanning(client, cars, scrape, photo_fetch):
+    """Índice salvo e válido vence a heurística e não baixa a galeria inteira."""
+    cid = cars["5575766"]
+    photos = detail("5575766").photos
+    r = client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": 3})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "carro_id": cid, "topo": 0, "interior": 3}
+    photo_fetch.calls.clear()
+
+    j = client.get(f"/encarte/{cid}/photos.json").json()
+    assert (j["default_top"], j["default_int"]) == (0, 3)
+    assert j["story_motivo"] == "escolha manual"
+    assert photo_fetch.calls == []
+
+    story_resp(client.get(f"/encarte/{cid}/story.png"))
+    assert photo_fetch.calls == [photos[0], photos[3]]
+
+    photo_fetch.calls.clear()
+    story_resp(client.get(f"/encarte/{cid}/story.png?photos=0,7"))
+    assert photos[7] in photo_fetch.calls and photos[3] not in photo_fetch.calls
+
+
+def test_clear_story_choice_returns_to_heuristic(client, cars, scrape, photo_fetch):
+    cid = cars["5575766"]
+    assert client.post(f"/carros/{cid}/story-escolha", json={"fotos": [0, 3]}).status_code == 200
+    gone = client.delete(f"/carros/{cid}/story-escolha")
+    assert gone.status_code == 200 and gone.json()["escolha"] is None
+    j = client.get(f"/encarte/{cid}/photos.json").json()
+    assert (j["default_top"], j["default_int"]) == (0, 7)
+    assert j["story_motivo"] != "escolha manual"
+    assert len(photo_fetch.calls) == len(detail("5575766").photos)
+
+
+def test_stale_saved_index_falls_back(client, cars, scrape, photo_fetch):
+    cid = cars["5575766"]
+    assert client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": 40}).status_code == 200
+    j = client.get(f"/encarte/{cid}/photos.json").json()
+    assert j["default_int"] == 7 and j["story_motivo"] != "escolha manual"
+
+
+@pytest.mark.parametrize("body", [
+    {"topo": 1, "interior": 1},
+    {"topo": -1, "interior": 2},
+    {"topo": 60, "interior": 1},
+    {},
+    {"fotos": [0]},
+])
+def test_story_choice_rejects_bad_indices(client, cars, body):
+    cid = cars["5575766"]
+    r = client.post(f"/carros/{cid}/story-escolha", json=body)
+    assert r.status_code == 400
+
+
+def test_zero_pair_is_only_manual_for_a_single_photo(client, cars, scrape, photo_fetch, monkeypatch):
+    """0,0 é a dupla de um anúncio de uma foto. Com várias, não vale como escolha."""
+    cid = cars["5575766"]
+    assert client.post(f"/carros/{cid}/story-escolha", json={"fotos": [0, 0]}).status_code == 200
+    j = client.get(f"/encarte/{cid}/photos.json").json()
+    assert j["story_motivo"] != "escolha manual" and j["default_int"] == 7
+
+    from dataclasses import replace
+    from app.encarte import source
+
+    real = source.get_detail
+    monkeypatch.setattr(source, "get_detail", lambda c, conn: replace(real(c, conn), photos=real(c, conn).photos[:1]))
+    j = client.get(f"/encarte/{cid}/photos.json").json()
+    assert (j["default_top"], j["default_int"]) == (0, 0) and j["story_motivo"] == "escolha manual"
+
+
+def test_story_choice_missing_car_404(client, cars):
+    assert client.post("/carros/999999/story-escolha", json={"topo": 0, "interior": 1}).status_code == 404
+    assert client.delete("/carros/999999/story-escolha").status_code == 404
+
+
+def test_api_story_choice_needs_bearer_and_feeds_fotos_json(client, cars, scrape, photo_fetch, monkeypatch):
+    monkeypatch.setenv("BOT_API_TOKEN", "bot-token-teste-123")
+    cid = cars["5575766"]
+    headers = {"Authorization": "Bearer bot-token-teste-123"}
+    assert client.post(f"/api/carros/{cid}/story-escolha", json={"fotos": [0, 4]}).status_code == 401
+    saved = client.post(f"/api/carros/{cid}/story-escolha", headers=headers, json={"fotos": [0, 4]})
+    assert saved.status_code == 200 and saved.json()["interior"] == 4
+    j = client.get(f"/api/carros/{cid}/fotos.json", headers=headers).json()
+    assert (j["default_top"], j["default_int"]) == (0, 4)
+    assert j["story_motivo"] == "escolha manual"
+    cleared = client.delete(f"/api/carros/{cid}/story-escolha", headers=headers)
+    assert cleared.status_code == 200 and cleared.json()["escolha"] is None
+
+
+def test_editor_says_first_photo_is_priced_cover_and_posts_choice(client, cars, scrape, photo_fetch):
+    cid = cars["5575766"]
+    html = client.get(f"/editor/{cid}").text
+    assert "A 1ª foto da seleção vira a" in html and "capa com o preço" in html
+    assert "A 1ª desta seleção vira a capa com o preço" in html
+    assert "/story-escolha" in html
+    assert "storyManual: false" in html
+
+    assert client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": 3}).status_code == 200
+    html = client.get(f"/editor/{cid}").text
+    assert "storyManual: true" in html
+    assert "storyInt: 3" in html
+
+
+def test_photos_json_repeats_without_downloading_again(client, cars, scrape, photo_fetch):
+    cid = cars["5575766"]
+    client.get(f"/encarte/{cid}/photos.json")
+    assert len(photo_fetch.calls) == len(detail("5575766").photos)
+    photo_fetch.calls.clear()
+    client.get(f"/encarte/{cid}/photos.json")
+    assert photo_fetch.calls == []

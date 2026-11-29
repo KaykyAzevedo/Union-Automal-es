@@ -324,9 +324,9 @@ def publish_car(conn, request, car_id: int, kind: str, *, origin: str, forcar: b
     cortado = False
     if story:
         if photos_q is None:
-            from .story_pick import story_choice_for_urls
+            from .story_pick import resolve_story_choice
 
-            pick = story_choice_for_urls(detail.photos)
+            pick = resolve_story_choice(conn, car.id, detail.photos)
             photos_q = f"{pick.top},{pick.interior}"
         panel._story_urls(detail, photos_q)
         slide_count = 1
