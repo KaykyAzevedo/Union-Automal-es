@@ -710,9 +710,57 @@ def test_clear_story_choice_returns_to_heuristic(client, cars, scrape, photo_fet
     assert len(photo_fetch.calls) == len(detail("5575766").photos)
 
 
-def test_stale_saved_index_falls_back(client, cars, scrape, photo_fetch):
+def _choice_row(conn, cid):
+    return conn.execute("SELECT story_top, story_int FROM cars WHERE id = ?", (cid,)).fetchone()
+
+
+def test_index_outside_gallery_is_400_and_not_saved(client, cars, scrape, conn):
+    """15 numa galeria de 10 (ou o equivalente) não pode voltar 200 nem ir para o banco."""
     cid = cars["5575766"]
-    assert client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": 40}).status_code == 200
+    n = len(detail("5575766").photos)
+    r = client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": n})
+    assert r.status_code == 400
+    assert r.json()["detail"] == f"o índice não existe neste anúncio ({n} fotos)"
+    assert _choice_row(conn, cid)["story_top"] is None and _choice_row(conn, cid)["story_int"] is None
+
+    r = client.post(f"/carros/{cid}/story-escolha", json={"topo": n, "interior": 1})
+    assert r.status_code == 400 and "não existe neste anúncio" in r.json()["detail"]
+    assert _choice_row(conn, cid)["story_int"] is None
+
+    ok = client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": n - 1})
+    assert ok.status_code == 200
+    assert (_choice_row(conn, cid)["story_top"], _choice_row(conn, cid)["story_int"]) == (0, n - 1)
+
+
+def test_api_index_outside_gallery_is_400(client, cars, scrape, monkeypatch):
+    monkeypatch.setenv("BOT_API_TOKEN", "bot-token-teste-123")
+    cid = cars["5575766"]
+    n = len(detail("5575766").photos)
+    headers = {"Authorization": "Bearer bot-token-teste-123"}
+    r = client.post(f"/api/carros/{cid}/story-escolha", headers=headers, json={"fotos": [0, 15]})
+    assert r.status_code == 400
+    assert r.json()["detail"] == f"o índice não existe neste anúncio ({n} fotos)"
+
+
+def test_empty_gallery_rejects_any_index(client, cars, scrape, conn):
+    cid = cars["5555997"]
+    r = client.post(f"/carros/{cid}/story-escolha", json={"fotos": [0, 0]})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "o índice não existe neste anúncio (0 fotos)"
+    assert _choice_row(conn, cid)["story_top"] is None
+
+
+def test_gallery_down_still_saves_and_read_falls_back(client, cars, scrape, photo_fetch, conn):
+    """Loja fora do ar: grava como antes. Quando a galeria volta, índice inválido não vira a escolha."""
+    from app.scraper import ScraperError
+
+    cid = cars["5575766"]
+    scrape["error"] = ScraperError("loja fora")
+    r = client.post(f"/carros/{cid}/story-escolha", json={"topo": 0, "interior": 15})
+    assert r.status_code == 200
+    assert (_choice_row(conn, cid)["story_top"], _choice_row(conn, cid)["story_int"]) == (0, 15)
+
+    scrape["error"] = None
     j = client.get(f"/encarte/{cid}/photos.json").json()
     assert j["default_int"] == 7 and j["story_motivo"] != "escolha manual"
 
