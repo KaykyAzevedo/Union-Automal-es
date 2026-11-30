@@ -133,3 +133,18 @@ def test_log_limit(client, bot_env, monkeypatch):
     assert len(client.get("/api/stories-auto/log?limite=1", headers=_auth()).json()["log"]) == 1
     assert len(client.get("/api/stories-auto/log?limite=2", headers=_auth()).json()["log"]) == 2
     assert client.get("/api/stories-auto/log?limite=0", headers=_auth()).status_code == 400
+
+
+def test_cron_with_local_host_uses_public_url(client, bot_env, ig_env, offline_render, monkeypatch, car, conn):
+    monkeypatch.setenv("APP_URL", "https://union-automal-es.vercel.app")
+    new_id, _old = _seed_pending(car, conn)
+    client.post("/api/stories-auto/config", headers=_auth(),
+                json={"ativo": True, "recentes": 1, "antigos": 0})
+    headers = {**_auth(), "Host": "localhost", "x-vercel-cron": "1"}
+    r = client.get("/api/cron/stories-do-dia", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["publicados"] == [{"id": new_id, "media_id": "media-1"}]
+    [(kind, url)] = [call for call in ig_env.calls if isinstance(call, tuple)]
+    assert kind == "story"
+    assert url.startswith("https://union-automal-es.vercel.app/api/instagram/midia/")
+    assert url.split("?")[0].endswith("/story.jpg")

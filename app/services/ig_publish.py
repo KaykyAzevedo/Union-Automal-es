@@ -144,13 +144,38 @@ def _host_allowed(name: str) -> bool:
     return bool(host) and name == host
 
 
+_INTERNAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def _configured_public_url() -> str:
+    """APP_URL/UNION_PANEL_URL se não for local; senão o domínio que a Vercel injeta. "" se nada."""
+    from .notify import app_url
+
+    if os.environ.get("APP_URL") or os.environ.get("UNION_PANEL_URL"):
+        url = app_url()
+        if (urlsplit(url).hostname or "").lower() not in _INTERNAL_HOSTS | _LOCAL_HOSTS:
+            return url
+    for key in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        value = (os.environ.get(key) or "").strip().rstrip("/")
+        if value:
+            return value if "://" in value else "https://" + value
+    return ""
+
+
 def public_base(request) -> str:
-    """Host desta requisição, para a Meta baixar a imagem no mesmo deploy (preview inclusive)."""
+    """Host desta requisição, para a Meta baixar a imagem no mesmo deploy (preview inclusive).
+
+    O cron da Vercel chega com host interno (localhost): aí vale a URL pública configurada.
+    """
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
     if proto not in {"http", "https"}:
         proto = "https"
-    name = host.split(":")[0].lower()
+    name = (urlsplit("//" + host).hostname or "").lower() if host else ""
+    if name in _INTERNAL_HOSTS or request.headers.get("x-vercel-cron"):
+        configured = _configured_public_url()
+        if configured:
+            return configured
     if name.endswith(".vercel.app"):
         proto = "https"
     if host and _host_allowed(name):
