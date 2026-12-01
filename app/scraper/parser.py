@@ -20,7 +20,12 @@ PLACEHOLDER_PHOTO_MARKERS = ("/images/embreve",)
 
 # href dos anúncios: Veiculo/<slug>/<id>/detalhes
 _DETAIL_HREF_RE = re.compile(r"Veiculo/[^/]+/(\d+)/detalhes", re.IGNORECASE)
-_TOTAL_RE = re.compile(r"de\s+(\d+)\s+ve[ií]culos?", re.IGNORECASE)
+# "mostrando 1 - 47 de 47 veículos." (layout antigo) / "44 veículos encontrados." (novo)
+_TOTAL_RES = (
+    re.compile(r"de\s+(\d+)\s+ve[ií]culos?", re.IGNORECASE),
+    re.compile(r"(\d+)\s+ve[ií]culos?\s+encontrados?", re.IGNORECASE),
+)
+_SAME_YEAR_RE = re.compile(r"^(\d{4})\s*/\s*\1$")
 _PRICE_RE = re.compile(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?")
 
 
@@ -52,17 +57,21 @@ def parse_price_cents(text: str | None) -> int | None:
 
 
 def parse_total_count(html: str) -> int | None:
-    """Total anunciado pela página ("mostrando 1 - 47 de 47 veículos.")."""
+    """Total anunciado pela página ("mostrando 1 - 47 de 47 veículos." ou "44 veículos encontrados.")."""
     soup = BeautifulSoup(html, "html.parser")
-    for h4 in soup.select(".search-actions h4, h4"):
-        match = _TOTAL_RE.search(h4.get_text(" "))
-        if match:
-            return int(match.group(1))
+    for h4 in soup.select(".search-actions h4, .divOrdenarEstoque h4, h4"):
+        text = h4.get_text(" ")
+        for regex in _TOTAL_RES:
+            match = regex.search(text)
+            if match:
+                return int(match.group(1))
     return None
 
 
 def _parse_photo(item: Tag, base_url: str) -> str | None:
-    img = item.select_one(".fotoVeiculo img") or item.select_one("img")
+    # Layout novo: a foto fica em .result-item-image; img.vehicle-brand-logo é o logo da marca.
+    img = (item.select_one(".fotoVeiculo img") or item.select_one(".result-item-image img")
+           or item.select_one("img:not(.vehicle-brand-logo)"))
     if img is None:
         return None
     src = (img.get("data-src") or img.get("src") or "").strip()
@@ -73,10 +82,37 @@ def _parse_photo(item: Tag, base_url: str) -> str | None:
     return urljoin(base_url + "/", src)
 
 
+def _parse_name_v2(item: Tag) -> str | None:
+    """Layout novo: "MARCA MODELO VERSÃO ANO" a partir de vehicle-brand-name/-model,
+    result-item-sub-title e o vc-spec "Ano 2022/2022" (colapsado para "2022")."""
+    def text(selector: str) -> str:
+        tag = item.select_one(selector)
+        return _clean(tag.get_text(" ")) if tag else ""
+
+    brand = text(".vehicle-brand-name")
+    model = text(".vehicle-brand-model")
+    version = text(".result-item-sub-title")
+    if not (brand or model or version):
+        return None
+    year = ""
+    for spec in item.select(".vc-spec"):
+        label = spec.find("small")
+        value = spec.find("strong")
+        if label and value and _clean(label.get_text()).lower() == "ano":
+            year = _clean(value.get_text(" "))
+            same = _SAME_YEAR_RE.match(year)
+            if same:
+                year = same.group(1)
+            else:
+                year = year.replace(" ", "")
+            break
+    return " ".join(part for part in (brand, model, version, year) if part) or None
+
+
 def _parse_name(item: Tag) -> str | None:
     title = item.select_one(".result-item-title a") or item.select_one(".result-item-title")
     if title is None:
-        return None
+        return _parse_name_v2(item)
     # <a>BMW X6<br/><span class="versaoVeiculo">3.0 ...</span></a>
     model = _clean(" ".join(title.find_all(string=True, recursive=False)))
     version_tag = title.select_one(".versaoVeiculo")

@@ -131,3 +131,56 @@ def test_scrape_all_layout_changed_is_error_not_empty_stock():
     # ex.: página de desafio do Cloudflare com status 200
     with pytest.raises(ScraperError):
         scrape_all(_client(lambda r: httpx.Response(200, text="<html><body>Just a moment...</body></html>")))
+
+
+# --- Layout novo de /Veiculos (dez/2026): vehicle-brand-*, result-item-sub-title, vc-spec ---
+
+@pytest.fixture
+def listing_v2_html() -> str:
+    from pathlib import Path
+    return (Path(__file__).parent / "fixtures" / "union_listing_v2.html").read_text(encoding="utf-8")
+
+
+def test_listing_v2_count_and_ids(listing_v2_html):
+    cars = parse_listing(listing_v2_html)
+    assert [c.external_id for c in cars] == ["5744272", "5660164", "5484575"]
+    assert parse_total_count(listing_v2_html) == len(cars) == 3
+
+
+def test_listing_v2_name_brand_model_version_year(listing_v2_html):
+    cars = {c.external_id: c for c in parse_listing(listing_v2_html)}
+    # "Ano 2022/2022" colapsa para "2022", como no layout antigo
+    assert cars["5744272"].name == "AUDI A5 2.0 TFSI GASOLINA SPORTBACK S LINE S TRONIC 2022"
+    # anos diferentes mantêm o intervalo
+    assert cars["5484575"].name == "MERCEDES-BENZ CLA 200 1.3 MHEV AMG LINE 7G-DCT 2024/2025"
+    assert cars["5660164"].name == "CHERY TIGGO 7 SPORT 1.5 TURBO FLEX 16V AUT. 2026/2027"
+    assert all("  " not in c.name for c in cars.values())
+
+
+def test_listing_v2_brand_from_name(listing_v2_html):
+    from app.scraper import brand_from_name
+    brands = {c.external_id: brand_from_name(c.name) for c in parse_listing(listing_v2_html)}
+    assert brands == {"5744272": "Audi", "5660164": "Chery", "5484575": "Mercedes-Benz"}
+
+
+def test_listing_v2_price_photo_url(listing_v2_html):
+    cars = {c.external_id: c for c in parse_listing(listing_v2_html)}
+    a5 = cars["5744272"]
+    assert a5.price_cents == 21_990_000
+    assert cars["5484575"].price_cents == 28_990_000
+    assert a5.photo_url == "https://www.autocerto.com/fotos/339/5744272/1_052622.jpg"
+    assert a5.url == ("https://www.unionrioveiculos.com.br/Veiculo/"
+                      "a5-2.0-tfsi-gasolina-sportback-s-line-s-tronic-2022/5744272/detalhes")
+    assert cars["5484575"].photo_url == "https://www.autocerto.com/fotos/339/5484575/1_015810.jpg"
+    assert cars["5660164"].photo_url is None  # emBreve.jpg, não cai no logo da marca
+    assert not any("fabricantes" in (c.photo_url or "") for c in cars.values())
+
+
+def test_parse_total_count_encontrados():
+    assert parse_total_count('<h4 style="x">44 veículos encontrados.</h4>') == 44
+    assert parse_total_count("<h4>1 veículo encontrado.</h4>") == 1
+
+
+def test_scrape_all_new_layout_ok(listing_v2_html):
+    cars = scrape_all(_client(lambda r: httpx.Response(200, text=listing_v2_html)))
+    assert len(cars) == 3
