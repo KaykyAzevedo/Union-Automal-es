@@ -120,7 +120,10 @@ def run_stories_auto(conn, request, *, simular: bool) -> dict:
             if remaining < 1:
                 erros.append({"erro": "cota esgotada"})
                 return _body(simular, resultado, publicados, erros)
-        for item in batch["stories"]:
+        queue = list(batch["stories"])
+        tried = {item["id"] for item in queue}
+        while queue:
+            item = queue.pop(0)
             if remaining is not None and len(publicados) >= remaining:
                 erros.append({"erro": "cota esgotada"})
                 break
@@ -128,7 +131,7 @@ def run_stories_auto(conn, request, *, simular: bool) -> dict:
             try:
                 result = publish_car(
                     conn, request, car_id, "story",
-                    origin="api", forcar=False, simular=simular,
+                    origin="api", forcar=_story_antigo(item), simular=simular,
                 )
             except HTTPException as exc:
                 if exc.status_code == 422:
@@ -140,12 +143,36 @@ def run_stories_auto(conn, request, *, simular: bool) -> dict:
                 if exc.status == 429:
                     erros.append({"erro": "cota esgotada"})
                     break
+                if exc.status == 409:
+                    # já tem story: não deixa buraco, entra o próximo elegível do mesmo papel
+                    log.info("stories-auto: car=%s já tinha story, pulando", car_id)
+                    extra = _next_eligible(conn, item["papel"], tried)
+                    if extra is not None:
+                        tried.add(extra["id"])
+                        queue.append(extra)
+                    continue
                 erros.append({"id": car_id, "erro": exc.detail})
                 continue
             publicados.append({"id": result["carro_id"], "media_id": result.get("ig_media_id")})
         return _body(simular, resultado, publicados, erros)
     finally:
         _finish(conn, log_id, simulado=simular, resultado=resultado, publicados=publicados, erros=erros)
+
+
+def _story_antigo(item: dict) -> bool:
+    """Só força quando o último story passou da pausa de 48h (o publicar recusaria para sempre)."""
+    from .pack import STORY_PAUSA
+
+    ultimo = db.from_iso(item.get("ultimo_story"))
+    return ultimo is not None and ultimo <= db.now() - STORY_PAUSA
+
+
+def _next_eligible(conn, papel: str, tried: set[int]) -> dict | None:
+    from .pack import daily_stories
+
+    recente = papel == "recente"
+    found = daily_stories(conn, recentes=1 if recente else 0, antigos=0 if recente else 1, excluir=tried)
+    return found["stories"][0] if found["stories"] else None
 
 
 def _body(simular: bool, resultado: str, publicados: list, erros: list) -> dict:

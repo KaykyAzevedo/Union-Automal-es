@@ -148,3 +148,71 @@ def test_cron_with_local_host_uses_public_url(client, bot_env, ig_env, offline_r
     assert kind == "story"
     assert url.startswith("https://union-automal-es.vercel.app/api/instagram/midia/")
     assert url.split("?")[0].endswith("/story.jpg")
+
+
+def _stock(conn, cars, story_hours=None):
+    """cars: [(ext, dias_no_estoque, posted)]. story_hours: {ext: horas desde o último story}."""
+    from datetime import timedelta
+
+    now = db.now()
+    ids = {}
+    for ext, dias, posted in cars:
+        when = db.to_iso(now - timedelta(days=dias))
+        cur = conn.execute(
+            """INSERT INTO cars (external_id, name, name_key, photo_url, price_cents, url, posted, active,
+                                 first_seen, last_seen)
+               VALUES (?, ?, ?, ?, 5000000, 'u', ?, 1, ?, ?)""",
+            (ext, f"CARRO {ext} 1.0 2022", f"carro {ext} 1.0 2022", f"https://img.test/{ext}.jpg",
+             posted, when, when),
+        )
+        ids[ext] = cur.lastrowid
+    for ext, hours in (story_hours or {}).items():
+        conn.execute(
+            "INSERT INTO car_posts (car_id, kind, posted_at, origin) VALUES (?, 'story', ?, 'api')",
+            (ids[ext], db.to_iso(now - timedelta(hours=hours))),
+        )
+    conn.commit()
+    return ids
+
+
+def test_cron_skips_story_from_last_48h_and_fills_quota(client, bot_env, ig_env, offline_render, conn):
+    # r1 é o mais novo. r1..r3 tiveram story ontem; r5 teve há 3 dias (pode voltar).
+    ids = _stock(conn, [("r1", 1, 0), ("r2", 2, 0), ("r3", 3, 0), ("r4", 4, 0), ("r5", 5, 0), ("r6", 6, 0),
+                        ("a1", 40, 1), ("a2", 50, 1)],
+                 story_hours={"r1": 24, "r2": 24, "r3": 24, "r5": 72, "a1": 24, "a2": 72})
+    client.post("/api/stories-auto/config", headers=_auth(),
+                json={"ativo": True, "recentes": 3, "antigos": 1})
+    dia = client.get("/api/stories-do-dia?recentes=3&antigos=1", headers=_auth()).json()
+    assert [(s["papel"], s["id"]) for s in dia["stories"]] == [
+        ("recente", ids["r4"]), ("recente", ids["r5"]), ("recente", ids["r6"]), ("antigo", ids["a2"])]
+    r = client.get("/api/cron/stories-do-dia", headers=_auth())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["erros"] == []
+    assert [p["id"] for p in body["publicados"]] == [ids["r4"], ids["r5"], ids["r6"], ids["a2"]]
+    for ext in ("r1", "r2", "r3", "a1"):
+        assert len(_stories(conn, ids[ext])) == 1
+    for ext in ("r5", "a2"):
+        assert len(_stories(conn, ids[ext])) == 2
+
+
+def test_cron_refused_as_already_posted_takes_next(client, bot_env, ig_env, offline_render, monkeypatch, conn):
+    from app.services import ig_publish
+
+    ids = _stock(conn, [("r1", 1, 0), ("r2", 2, 0), ("r3", 3, 0), ("r4", 4, 0)])
+    real = ig_publish._already
+
+    def already(conn_, car, kind):
+        if car.id == ids["r1"]:
+            return ig_publish.PublishBlocked(409, "story já postado", carro_id=car.id, tipo=kind)
+        return real(conn_, car, kind)
+
+    monkeypatch.setattr(ig_publish, "_already", already)
+    client.post("/api/stories-auto/config", headers=_auth(),
+                json={"ativo": True, "recentes": 2, "antigos": 0})
+    r = client.get("/api/cron/stories-do-dia", headers=_auth())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [p["id"] for p in body["publicados"]] == [ids["r2"], ids["r3"]]
+    assert body["erros"] == []
+    assert _stories(conn, ids["r1"]) == [] and _stories(conn, ids["r4"]) == []

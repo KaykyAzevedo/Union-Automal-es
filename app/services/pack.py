@@ -6,7 +6,7 @@ from __future__ import annotations
 import random
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 
 from .. import db
 from ..services.formatting import brl
@@ -144,22 +144,30 @@ def _weekly_message(today: date, stories: list[dict], skipped: list[dict]) -> st
     return "\n".join(lines).strip() + "\n"
 
 
+STORY_PAUSA = timedelta(hours=48)
+
+
 def daily_stories(conn, *, recentes: int = 3, antigos: int = 2, dias_minimo: int = 21,
-                  today: date | None = None) -> dict:
+                  today: date | None = None, excluir: set[int] | frozenset[int] = frozenset()) -> dict:
     """Mais novos à venda + alguns que já estão há tempo e já foram postados.
 
     O sorteio dos antigos usa a data do dia como semente (a mesma segunda devolve
     a mesma lista) e prefere quem está há mais tempo sem story (`ultimo_story` null
-    ou mais antigo). Sem foto não entra.
+    ou mais antigo). Sem foto não entra, nem quem teve story nas últimas 48h
+    (`STORY_PAUSA`): a cota é completada com os próximos. `excluir` pula ids.
     """
     today = today or db.now().date()
     posts: dict[int, str | None] = {}
     for item in conn.execute(
             """SELECT car_id, posted_at FROM car_posts WHERE kind = 'story' ORDER BY posted_at, id"""):
         posts[item["car_id"]] = db.from_iso(item["posted_at"]).isoformat()
+    pausa_ate = db.now() - STORY_PAUSA
     pool = []
     for row in _rows(conn):
-        if not _for_sale(row) or not row["photo_url"]:
+        if not _for_sale(row) or not row["photo_url"] or row["id"] in excluir:
+            continue
+        ultimo = posts.get(row["id"])
+        if ultimo is not None and db.from_iso(ultimo) > pausa_ate:
             continue
         entrada = _entry(row)
         dias = max(0, (today - entrada).days) if entrada else 0
