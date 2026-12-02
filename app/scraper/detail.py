@@ -6,6 +6,7 @@ original (~1440x1080); não existe variante maior, então usamos a URL como est�
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from urllib.parse import urljoin, urlsplit
@@ -13,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from ._http import ScraperError, fetch, new_client
+from ._http import ListingGone, ScraperError, fetch, new_client
 from .brands import KNOWN_MULTIWORD_BRANDS, brand_display, split_brand  # noqa: F401  (reexportados)
 from .listed_at import fetch_listed_at
 from .parser import BASE_URL, PLACEHOLDER_PHOTO_MARKERS, parse_price_cents
@@ -233,6 +234,22 @@ def parse_armor(info_text: str | None, options: list[str]) -> tuple[bool, str | 
     return (has_option or company is not None), company
 
 
+_SOLD_TEXT = "este veiculo ja foi vendido"
+
+
+def _fold(text: str) -> str:
+    """minúsculas, sem acento, espaços colapsados."""
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return " ".join(text.split())
+
+
+def says_sold(html: str) -> bool:
+    """A página diz "Este veículo já foi vendido" (sem diferenciar maiúsculas nem acentos)."""
+    if "vendido" not in html.lower():
+        return False
+    return _SOLD_TEXT in _fold(BeautifulSoup(html, "html.parser").get_text(" "))
+
+
 def parse_detail(html: str, url: str) -> CarDetail:
     """Função pura: HTML da página de detalhe + URL do anúncio → CarDetail.
 
@@ -302,13 +319,18 @@ def parse_detail(html: str, url: str) -> CarDetail:
 
 def scrape_detail(url: str, client: httpx.Client | None = None) -> CarDetail:
     """Baixa e interpreta a página de detalhe. Levanta ScraperError em falha
-    ou se o anúncio não existe mais (o site redireciona para /Veiculos)."""
+    ou se o anúncio não existe mais (o site redireciona para /Veiculos).
+
+    ListingGone (subclasse de ScraperError) só quando a página dá HTTP 404 ou, ainda no
+    endereço do anúncio, diz "Este veículo já foi vendido": quem chama marca o carro vendido."""
     url = urljoin(BASE_URL + "/", url)
     owns_client = client is None
     client = client or new_client()
     try:
-        resp = fetch(client, url)
+        resp = fetch(client, url, gone_on_404=True)
         final_path = urlsplit(str(resp.url)).path
+        if _DETAIL_PATH_RE.search(final_path) and says_sold(resp.text):
+            raise ListingGone(f"anúncio diz que o veículo já foi vendido: {url}")
         if not _DETAIL_PATH_RE.search(final_path):
             raise ScraperError(f"anúncio não encontrado (redirecionou para {final_path}): {url}")
         detail = parse_detail(resp.text, url)

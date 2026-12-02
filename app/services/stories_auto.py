@@ -13,6 +13,10 @@ log = logging.getLogger("union.stories_auto")
 RECENTES = 3
 ANTIGOS = 2
 _MAX = 20
+# 404 (carro/anúncio não existe) e 410 (detalhe deu 404 ou "já foi vendido"; ver main._detail_or_502).
+# Só esses puxam substituto; 5xx/502/timeout seguem como erro comum.
+_GONE = {404, 410}
+GONE_ERRO = "vendido/anúncio removido"
 
 
 def get_config(conn) -> dict:
@@ -134,6 +138,13 @@ def run_stories_auto(conn, request, *, simular: bool) -> dict:
                     origin="api", forcar=_story_antigo(item), simular=simular,
                 )
             except HTTPException as exc:
+                if exc.status_code in _GONE:
+                    # vendido / anúncio removido (já marcado vendido no detalhe): registra e
+                    # completa a cota com o próximo elegível do mesmo papel, como no 409
+                    log.info("stories-auto: car=%s vendido/anúncio removido, pulando", car_id)
+                    erros.append({"id": car_id, "erro": GONE_ERRO})
+                    _pull_next(conn, item, tried, queue)
+                    continue
                 if exc.status_code == 422:
                     erros.append({"id": car_id, "erro": "Anúncio sem fotos"})
                 else:
@@ -146,10 +157,7 @@ def run_stories_auto(conn, request, *, simular: bool) -> dict:
                 if exc.status == 409:
                     # já tem story: não deixa buraco, entra o próximo elegível do mesmo papel
                     log.info("stories-auto: car=%s já tinha story, pulando", car_id)
-                    extra = _next_eligible(conn, item["papel"], tried)
-                    if extra is not None:
-                        tried.add(extra["id"])
-                        queue.append(extra)
+                    _pull_next(conn, item, tried, queue)
                     continue
                 erros.append({"id": car_id, "erro": exc.detail})
                 continue
@@ -165,6 +173,14 @@ def _story_antigo(item: dict) -> bool:
 
     ultimo = db.from_iso(item.get("ultimo_story"))
     return ultimo is not None and ultimo <= db.now() - STORY_PAUSA
+
+
+def _pull_next(conn, item: dict, tried: set[int], queue: list) -> None:
+    """Põe no fim da fila o próximo elegível do mesmo papel (não deixa buraco na cota)."""
+    extra = _next_eligible(conn, item["papel"], tried)
+    if extra is not None:
+        tried.add(extra["id"])
+        queue.append(extra)
 
 
 def _next_eligible(conn, papel: str, tried: set[int]) -> dict | None:

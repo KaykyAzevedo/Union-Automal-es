@@ -15,6 +15,7 @@ import io
 import logging
 import os
 import time
+from datetime import timedelta
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import HTTPException
@@ -432,6 +433,96 @@ def publish_car(conn, request, car_id: int, kind: str, *, origin: str, forcar: b
         raise PublishBlocked(503, config_problem() or "Instagram não configurado")
     if any(not _https_ok(url) for url in image_urls):
         raise PublishBlocked(422, "a URL pública da imagem precisa ser https para o Instagram")
+    if not _inflight_acquire(conn, car.id, kind):
+        raise PublishBlocked(
+            409,
+            f"publicação de {kind} deste carro já em andamento; tente de novo em alguns minutos",
+            carro_id=car.id, tipo=kind, em_andamento=True,
+        )
+    # True = o media_publish pode ter postado e o registro não foi gravado: a marca fica até
+    # vencer (INFLIGHT_TTL), para um retry não postar de novo
+    keep_marker = False
+    try:
+        if not forcar:  # outro pedido pode ter postado entre o _already lá em cima e o marcador
+            blocked = _already(conn, car, kind)
+            if blocked is not None:
+                raise blocked
+        saved, media_id, permalink, timings = _graph_publish(
+            conn, car.id, kind, image_urls, caption, story=story, slide_count=slide_count, origin=origin)
+    except _Ambiguous as exc:
+        keep_marker = True
+        raise exc.blocked from None
+    finally:
+        if not keep_marker:
+            _inflight_release(conn, car.id, kind)
+
+    log.info("instagram publicado car=%s tipo=%s media=%s tempos=%s", car.id, kind, media_id, timings)
+    return {
+        "ok": True,
+        "simulado": False,
+        "carro_id": car.id,
+        "tipo": kind,
+        "formato": formato,
+        "itens": slide_count,
+        "fotos": foto_ids,
+        "cortado": cortado,
+        "ig_media_id": media_id,
+        "permalink": permalink,
+        "postado": True,
+        "data": saved["data"],
+        "origem": origin,
+        "id": saved["id"],
+    }
+
+
+INFLIGHT_TTL = 330  # s: maxDuration da função (300, vercel.json) + folga
+
+
+class _Ambiguous(Exception):
+    """Falhou no media_publish ou logo depois: o post pode existir. Leva o PublishBlocked."""
+
+    def __init__(self, blocked: PublishBlocked):
+        super().__init__(blocked.detail)
+        self.blocked = blocked
+
+
+def _inflight_acquire(conn, car_id: int, kind: str) -> bool:
+    """Marca (car_id, kind) como publicando. False se outro pedido marcou há menos de INFLIGHT_TTL."""
+    now = db.now()
+    stale = db.to_iso(now - timedelta(seconds=INFLIGHT_TTL))
+    conn.execute("DELETE FROM ig_publish_inflight WHERE car_id = ? AND kind = ? AND started_at < ?",
+                 (car_id, kind, stale))
+    cur = conn.execute(
+        """INSERT INTO ig_publish_inflight (car_id, kind, started_at) VALUES (?, ?, ?)
+           ON CONFLICT (car_id, kind) DO NOTHING""",
+        (car_id, kind, db.to_iso(now)),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def _inflight_release(conn, car_id: int, kind: str) -> None:
+    try:
+        conn.execute("DELETE FROM ig_publish_inflight WHERE car_id = ? AND kind = ?", (car_id, kind))
+        conn.commit()
+    except Exception:  # sem apagar, a marca só vence no INFLIGHT_TTL
+        log.exception("instagram: falha ao liberar a marca de publicação car=%s tipo=%s", car_id, kind)
+
+
+def _definitely_refused(exc: Exception) -> bool:
+    """O media_publish voltou com erro HTTP da Graph API (não publicou). Rede/timeout/sem id: talvez."""
+    return isinstance(exc, GraphAPIError) and exc.http_status is not None and exc.http_status >= 400
+
+
+def _graph_publish(conn, car_id: int, kind: str, image_urls: list[str], caption: str | None, *,
+                   story: bool, slide_count: int, origin: str):
+    """Cota → container(s) prontos → media_publish → grava car_posts NA HORA → permalink.
+
+    Devolve (registro, media_id, permalink, tempos). Erro antes do media_publish: PublishBlocked
+    (nada foi postado). Erro no media_publish que pode ter postado, ou na gravação: _Ambiguous."""
+    from .bot import record_ig_post
+
+    timings: dict = {}
     try:
         with build_client() as client:
             limit = client.publishing_limit()
@@ -443,42 +534,44 @@ def publish_car(conn, request, car_id: int, kind: str, *, origin: str, forcar: b
                     cota=_cota(limit),
                 )
             if story:
-                result = client.publish_story(image_urls[0])
+                creation_id = client.prepare_story(image_urls[0])
             elif slide_count == 1:
-                result = client.publish_single(image_urls[0], caption)
+                creation_id = client.prepare_single(image_urls[0], caption)
             else:
-                result = client.publish_carousel(image_urls, caption)
-    except PublishBlocked:
+                creation_id, timings = client.prepare_carousel(image_urls, caption)
+            try:
+                media_id = client.media_publish(creation_id)
+            except (GraphAPIError, InstagramNotConfigured) as exc:
+                if _definitely_refused(exc):
+                    raise
+                log.warning("instagram car=%s tipo=%s: media_publish sem resposta clara", car_id, kind)
+                raise _Ambiguous(PublishBlocked(
+                    502, f"{exc}. O post pode ter saído: confira o perfil antes de tentar de novo.",
+                    carro_id=car_id, tipo=kind, em_andamento=True)) from None
+            try:
+                saved = record_ig_post(conn, car_id, kind, media_id, None, origin=origin)
+            except Exception:
+                log.exception("instagram car=%s tipo=%s media=%s publicado, mas não gravou", car_id, kind, media_id)
+                raise _Ambiguous(PublishBlocked(
+                    500, f"publicado no Instagram (mídia {media_id}), mas não consegui gravar no painel",
+                    carro_id=car_id, tipo=kind, ig_media_id=media_id)) from None
+            if saved is None:
+                raise _Ambiguous(PublishBlocked(
+                    404, "Carro não encontrado", carro_id=car_id, tipo=kind, ig_media_id=media_id))
+            permalink = client.permalink(media_id)
+    except (PublishBlocked, _Ambiguous):
         raise
     except GraphTimeout as exc:
-        log.warning("instagram timeout car=%s tipo=%s", car.id, kind)
+        log.warning("instagram timeout car=%s tipo=%s", car_id, kind)
         raise PublishBlocked(504, str(exc)) from None
     except (GraphAPIError, InstagramNotConfigured) as exc:
-        log.warning("instagram recusou car=%s tipo=%s: %s", car.id, kind, exc)
+        log.warning("instagram recusou car=%s tipo=%s: %s", car_id, kind, exc)
         raise PublishBlocked(502, str(exc)) from None
-
-    from .bot import record_ig_post
-
-    saved = record_ig_post(conn, car.id, kind, result.media_id, result.permalink, origin=origin)
-    if saved is None:
-        raise HTTPException(404, "Carro não encontrado")
-    log.info("instagram publicado car=%s tipo=%s media=%s", car.id, kind, result.media_id)
-    return {
-        "ok": True,
-        "simulado": False,
-        "carro_id": car.id,
-        "tipo": kind,
-        "formato": formato,
-        "itens": slide_count,
-        "fotos": foto_ids,
-        "cortado": cortado,
-        "ig_media_id": result.media_id,
-        "permalink": result.permalink,
-        "postado": True,
-        "data": saved["data"],
-        "origem": origin,
-        "id": saved["id"],
-    }
+    if permalink is not None:
+        conn.execute("UPDATE car_posts SET permalink = ? WHERE id = ?", (permalink, saved["id"]))
+        conn.commit()
+        saved["permalink"] = permalink
+    return saved, media_id, permalink, timings
 
 
 def status_payload() -> dict:

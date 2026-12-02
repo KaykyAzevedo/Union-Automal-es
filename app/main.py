@@ -503,11 +503,19 @@ def _car_or_404(conn, car_id: int):
     return car
 
 
+GONE_DETAIL = "vendido/anúncio removido"
+
+
 def _detail_or_502(car, conn):
-    from .scraper import ScraperError
+    """Detalhe do anúncio. 410 se o site diz que ele não existe mais (o carro já foi marcado
+    vendido em get_detail); 502 nas outras falhas (rede, 5xx, layout), que não marcam nada."""
+    from .scraper import ListingGone, ScraperError
 
     try:
         return encarte_source.get_detail(car, conn)
+    except ListingGone as exc:
+        log.info("410 encarte car=%s: %s", car.id, exc)
+        raise HTTPException(410, f"{GONE_DETAIL}: {exc}") from exc
     except ScraperError as exc:
         log.warning("502 encarte car=%s: scrape_detail falhou: %s", car.id, exc)
         raise HTTPException(502, f"Falha ao ler o anúncio: {exc}") from exc

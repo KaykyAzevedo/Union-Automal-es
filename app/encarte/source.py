@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, fields
 
 from .. import db
 from ..models import Car
+from ..scraper._http import ListingGone
 from .photos import SITE_SEMAPHORE, key_lock
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,21 @@ def _scrape(car: Car):
 
     with SITE_SEMAPHORE:
         return scrape_detail(car.url)
+
+
+def _mark_gone(conn, car: Car) -> None:
+    """Detalhe deu 404 ou diz "já foi vendido": marca vendido já (o daily só marcaria após 2 ausências)."""
+    from ..services.sold import mark_gone
+
+    try:
+        if mark_gone(conn, car.id, db.to_iso(db.now())):
+            log.info("car=%s marcado vendido: anúncio removido/vendido no site", car.id)
+    except Exception:  # marcar é efeito colateral: o chamador ainda precisa do ListingGone
+        log.exception("falha ao marcar car=%s vendido", car.id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
 
 
 def _cached(key: str):
@@ -117,7 +133,8 @@ def get_detail(car: Car, conn=None):
     """CarDetail do carro. Camadas: memória → tabela detail_cache (TTL_SECONDS,
     compartilhada entre instâncias da Vercel) → scrape. Single-flight por carro no
     processo (lock) e entre instâncias (pg_advisory_lock no Postgres): todos os
-    slides pedidos juntos geram UM scrape. Propaga ScraperError."""
+    slides pedidos juntos geram UM scrape. Propaga ScraperError. ListingGone (404 ou
+    "já foi vendido") marca o carro vendido antes de propagar."""
     key = car.external_id
     detail = _cached(key)
     if detail is not None:
@@ -133,7 +150,11 @@ def get_detail(car: Car, conn=None):
             with db.advisory_lock(conn, f"union:detail:{key}", wait=DETAIL_LOCK_WAIT, required=False):
                 detail = _db_get(conn, key)
                 if detail is None:
-                    detail = _scrape(car)
+                    try:
+                        detail = _scrape(car)
+                    except ListingGone:
+                        _mark_gone(conn, car)
+                        raise
                     _db_put(conn, key, detail)
         finally:
             if own:
