@@ -150,6 +150,48 @@ def test_cron_with_local_host_uses_public_url(client, bot_env, ig_env, offline_r
     assert url.split("?")[0].endswith("/story.jpg")
 
 
+DEPLOY_HOST = "union-automal-fjgtskcgo-kaykyfreitas8-2758s-projects.vercel.app"
+PROD_URL = "https://union-automal-es.vercel.app"
+
+
+def _story_url_for(client, ig_env, car, conn, headers):
+    new_id, _old = _seed_pending(car, conn)
+    client.post("/api/stories-auto/config", headers=_auth(),
+                json={"ativo": True, "recentes": 1, "antigos": 0})
+    r = client.get("/api/cron/stories-do-dia", headers={**_auth(), **headers})
+    assert r.status_code == 200, r.text
+    assert r.json()["publicados"] == [{"id": new_id, "media_id": "media-1"}]
+    [(kind, url)] = [call for call in ig_env.calls if isinstance(call, tuple)]
+    assert kind == "story"
+    return url
+
+
+@pytest.fixture
+def vercel_env(monkeypatch):
+    for key in ("VERCEL_ENV", "VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("APP_URL", PROD_URL)
+    return monkeypatch
+
+
+def test_production_deployment_host_uses_public_url(client, bot_env, ig_env, offline_render, vercel_env, car, conn):
+    vercel_env.setenv("VERCEL_ENV", "production")
+    url = _story_url_for(client, ig_env, car, conn, {"Host": DEPLOY_HOST})
+    assert url.startswith(PROD_URL + "/api/instagram/midia/")
+
+
+def test_vercel_cron_user_agent_uses_public_url(client, bot_env, ig_env, offline_render, vercel_env, car, conn):
+    url = _story_url_for(client, ig_env, car, conn, {"Host": DEPLOY_HOST, "User-Agent": "vercel-cron/1.0"})
+    assert url.startswith(PROD_URL + "/api/instagram/midia/")
+
+
+def test_host_equal_to_vercel_url_uses_public_url(client, bot_env, ig_env, offline_render, vercel_env, car, conn):
+    vercel_env.setenv("VERCEL_ENV", "preview")
+    vercel_env.setenv("VERCEL_URL", DEPLOY_HOST)
+    url = _story_url_for(client, ig_env, car, conn, {"Host": DEPLOY_HOST})
+    assert url.startswith(PROD_URL + "/api/instagram/midia/")
+
+
 def _stock(conn, cars, story_hours=None):
     """cars: [(ext, dias_no_estoque, posted)]. story_hours: {ext: horas desde o último story}."""
     from datetime import timedelta

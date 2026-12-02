@@ -165,14 +165,26 @@ def _configured_public_url() -> str:
 def public_base(request) -> str:
     """Host desta requisição, para a Meta baixar a imagem no mesmo deploy (preview inclusive).
 
-    O cron da Vercel chega com host interno (localhost): aí vale a URL pública configurada.
+    Usa a URL pública configurada (_configured_public_url) em vez do host quando:
+    - o host é interno (localhost);
+    - é o cron da Vercel (header x-vercel-cron ou User-Agent "vercel-cron/...");
+    - VERCEL_ENV == "production", ou o host é o VERCEL_URL do deploy: essas URLs
+      específicas ficam atrás da Deployment Protection (302 para o SSO), e a Meta
+      não consegue baixar a imagem.
+    Em preview (host *.vercel.app que não é o VERCEL_URL) segue valendo o host da requisição.
     """
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
     if proto not in {"http", "https"}:
         proto = "https"
     name = (urlsplit("//" + host).hostname or "").lower() if host else ""
-    if name in _INTERNAL_HOSTS or request.headers.get("x-vercel-cron"):
+    user_agent = (request.headers.get("user-agent") or "").strip().lower()
+    is_cron = bool(request.headers.get("x-vercel-cron")) or user_agent.startswith("vercel-cron")
+    deployment = (os.environ.get("VERCEL_URL") or "").strip().rstrip("/")
+    deployment_name = (urlsplit(deployment if "://" in deployment else "//" + deployment).hostname or "").lower()
+    is_production = (os.environ.get("VERCEL_ENV") or "").strip().lower() == "production"
+    if (name in _INTERNAL_HOSTS or is_cron or is_production
+            or (deployment_name and name == deployment_name)):
         configured = _configured_public_url()
         if configured:
             return configured
