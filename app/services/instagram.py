@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import httpx
@@ -21,9 +22,21 @@ GRAPH_HOST = "https://graph.facebook.com"
 _VERSION_RE = re.compile(r"^v\d+\.\d+$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 POLL_INTERVAL = 1.0
-POLL_TIMEOUT = 45.0
+POLL_TIMEOUT = 45.0  # imagem única e story
+# Carrossel: filhos criados e consultados em paralelo. Prazos contam desde o 1º POST de cada etapa.
+# 120 + 90 + publish/permalink cabem no maxDuration de 300 s da função (vercel.json).
+CHILDREN_POLL_TIMEOUT = 120.0
+CAROUSEL_POLL_TIMEOUT = 90.0
+CAROUSEL_WORKERS = 10
 CAROUSEL_MIN = 2
 CAROUSEL_MAX = 10
+# Filho do carrossel: a Meta às vezes não consegue baixar a imagem recém-renderizada (render frio)
+# e devolve 9004 / 2207052 ("Only photo or video can be accepted as media type"). Rodar de novo
+# costuma passar, então só esse filho é recriado, poucas vezes e dentro do prazo dos filhos.
+CHILD_RETRIES = 2
+CHILD_RETRY_DELAY = 3.0
+_MEDIA_FETCH_CODE = 9004
+_MEDIA_FETCH_SUBCODE = 2207052
 
 
 class InstagramError(Exception):
@@ -35,10 +48,18 @@ class InstagramNotConfigured(InstagramError):
 
 
 class GraphAPIError(InstagramError):
-    def __init__(self, message: str, *, http_status: int | None = None, code: int | str | None = None):
+    def __init__(self, message: str, *, http_status: int | None = None, code: int | str | None = None,
+                 subcode: int | str | None = None):
         super().__init__(message)
         self.http_status = http_status
         self.code = code
+        self.subcode = subcode
+
+    @property
+    def media_fetch_failed(self) -> bool:
+        """A Meta não conseguiu baixar/ler a imagem (9004 / 2207052). Costuma ser passageiro."""
+        return (str(self.code) == str(_MEDIA_FETCH_CODE)
+                or str(self.subcode) == str(_MEDIA_FETCH_SUBCODE))
 
 
 class GraphTimeout(InstagramError):
@@ -106,7 +127,9 @@ class InstagramClient:
     def __init__(self, *, token: str, user_id: str, version: str = DEFAULT_VERSION,
                  transport: httpx.BaseTransport | None = None,
                  poll_interval: float = POLL_INTERVAL, poll_timeout: float = POLL_TIMEOUT,
-                 sleep=None, clock=None):
+                 children_timeout: float = CHILDREN_POLL_TIMEOUT,
+                 carousel_timeout: float = CAROUSEL_POLL_TIMEOUT,
+                 workers: int = CAROUSEL_WORKERS, sleep=None, clock=None):
         if not token or not user_id or not user_id.isdigit():
             raise InstagramNotConfigured("IG_ACCESS_TOKEN ou IG_USER_ID não configurado")
         if not _VERSION_RE.fullmatch(version):
@@ -115,6 +138,9 @@ class InstagramClient:
         self.version = version
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
+        self.children_timeout = children_timeout
+        self.carousel_timeout = carousel_timeout
+        self.workers = max(1, int(workers))
         self._token = token
         self._sleep = sleep or time.sleep
         self._clock = clock or time.monotonic
@@ -186,7 +212,7 @@ class InstagramClient:
         trace = err.get("fbtrace_id")
         if trace:
             text += f" [fbtrace {self._redact(str(trace))}]"
-        return GraphAPIError(text, http_status=status, code=code)
+        return GraphAPIError(text, http_status=status, code=code, subcode=sub)
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         return self._request("GET", path, params=params)
@@ -248,22 +274,48 @@ class InstagramClient:
     def container_status(self, container_id: str) -> dict:
         return self._get(f"/{container_id}", {"fields": "status_code,status"})
 
+    def _check_status(self, info: dict) -> bool:
+        """True se FINISHED. ERROR e EXPIRED levantam GraphAPIError."""
+        code = str(info.get("status_code") or "").upper()
+        if code == "FINISHED":
+            return True
+        if code in {"ERROR", "EXPIRED"}:
+            detail = self._redact(str(info.get("status") or "")).strip()
+            message = f"o Instagram recusou a mídia ({code})"
+            if detail:
+                message += f": {detail}"
+            raise GraphAPIError(message)
+        return False
+
     def wait_until_finished(self, container_id: str, deadline: float) -> None:
         """Espera status_code FINISHED. ERROR e EXPIRED falham na hora. Estourar o prazo não publica."""
         while True:
             info = self.container_status(container_id)
-            code = str(info.get("status_code") or "").upper()
-            if code == "FINISHED":
+            if self._check_status(info):
                 return
-            if code in {"ERROR", "EXPIRED"}:
-                detail = self._redact(str(info.get("status") or "")).strip()
-                message = f"o Instagram recusou a mídia ({code})"
-                if detail:
-                    message += f": {detail}"
-                raise GraphAPIError(message)
             if self._clock() >= deadline:
-                last = code or "desconhecido"
+                last = str(info.get("status_code") or "").upper() or "desconhecido"
                 raise GraphTimeout(f"a mídia não ficou pronta a tempo (último status: {last}). Nada foi publicado.")
+            self._sleep(self.poll_interval)
+
+    def wait_all_finished(self, container_ids: list[str], deadline: float, pool: ThreadPoolExecutor) -> None:
+        """Como wait_until_finished, para vários: cada rodada consulta em paralelo os que faltam.
+        Qualquer ERROR/EXPIRED falha na hora (sem esperar os outros)."""
+        pending = list(dict.fromkeys(container_ids))
+        while pending:
+            infos = list(pool.map(self.container_status, pending))
+            still = []
+            for container_id, info in zip(pending, infos):
+                if not self._check_status(info):
+                    still.append((container_id, str(info.get("status_code") or "").upper()))
+            pending = [container_id for container_id, _code in still]
+            if not pending:
+                return
+            if self._clock() >= deadline:
+                last = ", ".join(sorted({code or "desconhecido" for _cid, code in still}))
+                raise GraphTimeout(
+                    f"{len(pending)} imagem(ns) do carrossel não ficaram prontas a tempo "
+                    f"(último status: {last}). Nada foi publicado.")
             self._sleep(self.poll_interval)
 
     def media_publish(self, creation_id: str) -> str:
@@ -286,31 +338,82 @@ class InstagramClient:
     def _deadline(self) -> float:
         return self._clock() + self.poll_timeout
 
-    def publish_single(self, image_url: str, caption: str | None) -> PublishResult:
+    def _published(self, creation_id: str) -> PublishResult:
+        media_id = self.media_publish(creation_id)
+        return PublishResult(media_id, self.permalink(media_id))
+
+    def prepare_single(self, image_url: str, caption: str | None) -> str:
+        """Cria o container da imagem única e espera FINISHED. Não publica. Devolve o creation_id."""
         deadline = self._deadline()
         container = self.create_image_container(image_url, caption=caption)
         self.wait_until_finished(container, deadline)
-        media_id = self.media_publish(container)
-        return PublishResult(media_id, self.permalink(media_id))
+        return container
 
-    def publish_carousel(self, image_urls: list[str], caption: str | None) -> PublishResult:
-        urls = list(image_urls)
-        if not CAROUSEL_MIN <= len(urls) <= CAROUSEL_MAX:
-            raise GraphAPIError("carrossel precisa de 2 a 10 imagens")
-        deadline = self._deadline()
-        children = []
-        for url in urls:
-            container = self.create_image_container(url, is_carousel_item=True)
-            self.wait_until_finished(container, deadline)
-            children.append(container)
-        parent = self.create_carousel_container(children, caption)
-        self.wait_until_finished(parent, deadline)
-        media_id = self.media_publish(parent)
-        return PublishResult(media_id, self.permalink(media_id))
-
-    def publish_story(self, image_url: str) -> PublishResult:
+    def prepare_story(self, image_url: str) -> str:
+        """Cria o container do story e espera FINISHED. Não publica. Devolve o creation_id."""
         deadline = self._deadline()
         container = self.create_story_container(image_url)
         self.wait_until_finished(container, deadline)
-        media_id = self.media_publish(container)
-        return PublishResult(media_id, self.permalink(media_id))
+        return container
+
+    def _create_child(self, image_url: str, deadline: float, retries: list[int], index: int) -> str:
+        """Cria um filho do carrossel. Só a falha da Meta ao baixar a imagem (9004 / 2207052) é
+        repetida, até CHILD_RETRIES vezes e sem passar do prazo dos filhos; o resto falha na hora.
+        `retries[index]` conta as retentativas deste filho (cada thread mexe só no seu índice)."""
+        attempt = 0
+        while True:
+            try:
+                return self.create_image_container(image_url, is_carousel_item=True)
+            except GraphAPIError as exc:
+                if (not exc.media_fetch_failed or attempt >= CHILD_RETRIES
+                        or self._clock() + CHILD_RETRY_DELAY >= deadline):
+                    raise
+            attempt += 1
+            retries[index] = attempt
+            self._sleep(CHILD_RETRY_DELAY)
+
+    def prepare_carousel(self, image_urls: list[str], caption: str | None) -> tuple[str, dict]:
+        """Tudo do carrossel menos o media_publish: cria os filhos em paralelo, espera todos
+        FINISHED (consultas em paralelo, ERROR falha na hora), cria o container CAROUSEL e espera
+        FINISHED. Devolve (creation_id, tempos em segundos). Nada aparece no perfil; o container
+        expira sozinho em 24h se ninguém publicar. Serve para validar na Graph API real."""
+        urls = list(image_urls)
+        if not CAROUSEL_MIN <= len(urls) <= CAROUSEL_MAX:
+            raise GraphAPIError("carrossel precisa de 2 a 10 imagens")
+        timings: dict[str, float | int] = {}
+        start = self._clock()
+
+        def mark(name: str, since: float) -> float:
+            now = self._clock()
+            timings[name] = round(now - since, 3)
+            return now
+
+        with ThreadPoolExecutor(max_workers=min(self.workers, len(urls)),
+                                thread_name_prefix="ig-carrossel") as pool:
+            deadline = start + self.children_timeout
+            retries = [0] * len(urls)
+            futures = [pool.submit(self._create_child, url, deadline, retries, index)
+                       for index, url in enumerate(urls)]
+            children = [future.result() for future in futures]  # ordem das URLs = ordem dos slides
+            step = mark("criar_filhos", start)
+            timings["retentativas"] = sum(retries)
+            self.wait_all_finished(children, deadline, pool)
+            step = mark("filhos_prontos", step)
+        parent_start = step
+        parent = self.create_carousel_container(children, caption)
+        step = mark("criar_carrossel", step)
+        self.wait_until_finished(parent, parent_start + self.carousel_timeout)
+        mark("carrossel_pronto", step)
+        timings["total"] = round(self._clock() - start, 3)
+        timings["filhos"] = len(children)
+        return parent, timings
+
+    def publish_single(self, image_url: str, caption: str | None) -> PublishResult:
+        return self._published(self.prepare_single(image_url, caption))
+
+    def publish_carousel(self, image_urls: list[str], caption: str | None) -> PublishResult:
+        creation_id, _timings = self.prepare_carousel(image_urls, caption)
+        return self._published(creation_id)
+
+    def publish_story(self, image_url: str) -> PublishResult:
+        return self._published(self.prepare_story(image_url))

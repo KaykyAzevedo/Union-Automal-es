@@ -32,6 +32,7 @@ class FakeIG:
         self.fail = None
         self.fail_on = "publish"
         self.n = 0
+        self.published = []  # creation_ids que chegaram ao media_publish
 
     def publishing_limit(self):
         self.calls.append("limit")
@@ -45,23 +46,33 @@ class FakeIG:
             raise self.fail
         return "union_veiculos"
 
-    def _result(self, kind):
+    def _prepared(self, kind):
         if self.fail is not None and self.fail_on == "publish":
             raise self.fail
-        self.n += 1
-        return PublishResult(f"media-{self.n}", f"https://www.instagram.com/p/code{self.n}/")
+        return f"creation-{kind}"
 
-    def publish_single(self, url, caption):
+    # publish_car usa prepare_* → media_publish → permalink; o media_publish é o que posta
+    def prepare_single(self, url, caption):
         self.calls.append(("single", url, caption))
-        return self._result("single")
+        return self._prepared("single")
 
-    def publish_carousel(self, urls, caption):
+    def prepare_carousel(self, urls, caption):
         self.calls.append(("carousel", list(urls), caption))
-        return self._result("carousel")
+        return self._prepared("carousel"), {"total": 0.0}
 
-    def publish_story(self, url):
+    def prepare_story(self, url):
         self.calls.append(("story", url))
-        return self._result("story")
+        return self._prepared("story")
+
+    def media_publish(self, creation_id):
+        self.published.append(creation_id)
+        if self.fail is not None and self.fail_on == "media_publish":
+            raise self.fail
+        self.n += 1
+        return f"media-{self.n}"
+
+    def permalink(self, media_id):
+        return f"https://www.instagram.com/p/code{media_id.split('-')[-1]}/"
 
     def close(self):
         pass
@@ -122,8 +133,12 @@ def test_carousel_polls_children_then_publishes():
         if path.endswith("/media_publish"):
             return httpx.Response(200, json={"id": "media-9"})
         if path.endswith("/media") and request.method == "POST":
-            n = sum(1 for method, item, _body in seen if method == "POST" and item.endswith("/media"))
-            return httpx.Response(200, json={"id": f"c{n}"})
+            # filhos são criados em paralelo: o id sai da URL (1.jpg → c1), o pai é c3
+            form = parse_qs(body)
+            if form.get("media_type") == ["CAROUSEL"]:
+                return httpx.Response(200, json={"id": "c3"})
+            name = form["image_url"][0].rsplit("/", 1)[-1].split(".")[0]
+            return httpx.Response(200, json={"id": f"c{name}"})
         if "status_code" in str(request.url):
             cid = path.rstrip("/").split("/")[-1]
             polls[cid] = polls.get(cid, 0) + 1
@@ -140,8 +155,9 @@ def test_carousel_polls_children_then_publishes():
     assert result.media_id == "media-9"
     assert result.permalink == "https://www.instagram.com/p/AbC/"
     posts = [(method, path, parse_qs(body)) for method, path, body in seen if method == "POST"]
-    children = [item for item in posts if item[1].endswith("/media")][:2]
-    parent = [item for item in posts if item[1].endswith("/media")][2]
+    children = sorted((item for item in posts if item[1].endswith("/media") and "is_carousel_item" in item[2]),
+                      key=lambda item: item[2]["image_url"][0])
+    parent = next(item for item in posts if item[1].endswith("/media") and "media_type" in item[2])
     assert children[0][2]["is_carousel_item"] == ["true"]
     assert "caption" not in children[0][2] and "media_type" not in children[0][2]
     assert children[1][2]["is_carousel_item"] == ["true"]
@@ -152,7 +168,7 @@ def test_carousel_polls_children_then_publishes():
     publish = next(item for item in posts if item[1].endswith("/media_publish"))
     assert publish[2]["creation_id"] == ["c3"]
     # o publish só acontece depois que os dois filhos e o pai ficaram FINISHED
-    assert list(polls) == ["c1", "c2", "c3"]
+    assert set(polls) == {"c1", "c2", "c3"} and list(polls)[-1] == "c3"
     assert all(count == 2 for count in polls.values())
     publish_at = next(i for i, (method, path, _body) in enumerate(seen) if path.endswith("/media_publish"))
     assert sum(1 for method, path, _body in seen[:publish_at] if "status_code" in path or method == "GET") == 6

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import httpx
 
-from ._http import ScraperError, fetch, log, new_client
+from ._http import ListingGone, ScraperError, fetch, log, new_client
 from .brands import brand_from_name
 from .listed_at import fetch_listed_at, fill_listed_at
 from .parser import (
@@ -21,6 +21,7 @@ from .parser import (
 __all__ = [
     "BASE_URL",
     "LISTING_URL",
+    "ListingGone",
     "ScrapedCar",
     "ScraperError",
     "brand_from_name",

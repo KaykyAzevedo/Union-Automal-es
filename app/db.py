@@ -21,7 +21,7 @@ TZ = ZoneInfo("America/Sao_Paulo")
 log = logging.getLogger(__name__)
 
 TABLES = ["cars", "price_history", "tickets", "price_alerts", "sold_alerts", "car_expenses", "runs", "detail_cache",
-          "users", "customers", "car_posts", "stories_auto", "stories_auto_log"]
+          "users", "customers", "car_posts", "stories_auto", "stories_auto_log", "ig_publish_inflight"]
 
 # F15: funcionários criados sem senha (password_hash NULL): só entram depois que o admin gera a provisória
 SEED_USERS = [
@@ -182,6 +182,15 @@ CREATE TABLE IF NOT EXISTS stories_auto_log (
     resultado   TEXT NOT NULL,               -- desligado | executou
     publicados  TEXT NOT NULL DEFAULT '[]',  -- JSON [{id, media_id}]
     erros       TEXT NOT NULL DEFAULT '[]'   -- JSON [{id, erro} ou {erro}]
+);
+
+-- publicação na Graph API em andamento (car_id, kind): um retry/pedido paralelo recebe 409
+-- em vez de postar de novo. Linha antiga (função morta no meio) vence em ig_publish.INFLIGHT_TTL.
+CREATE TABLE IF NOT EXISTS ig_publish_inflight (
+    car_id     INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    PRIMARY KEY (car_id, kind)
 );
 """
 # Postgres: mesmo schema, só a PK autoincremento muda

@@ -19,6 +19,11 @@ class ScraperError(RuntimeError):
     """Falha ao obter/interpretar o estoque. Quem chama NÃO deve tratar como estoque vazio."""
 
 
+class ListingGone(ScraperError):
+    """O anúncio não existe mais: a página de detalhe deu HTTP 404 ou diz "Este veículo já foi
+    vendido". Só isso. 5xx, timeout, erro de conexão e HTML que não parseia continuam ScraperError."""
+
+
 def new_client() -> httpx.Client:
     return httpx.Client(
         headers={"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},
@@ -27,12 +32,16 @@ def new_client() -> httpx.Client:
     )
 
 
-def fetch(client: httpx.Client, url: str) -> httpx.Response:
-    """GET com RETRIES tentativas; levanta ScraperError se todas falharem."""
+def fetch(client: httpx.Client, url: str, *, gone_on_404: bool = False) -> httpx.Response:
+    """GET com RETRIES tentativas; levanta ScraperError se todas falharem.
+
+    gone_on_404=True (página de detalhe): HTTP 404 levanta ListingGone na hora, sem repetir."""
     last_exc: Exception | None = None
     for attempt in range(1, RETRIES + 1):
         try:
             resp = client.get(url)
+            if gone_on_404 and resp.status_code == 404:
+                raise ListingGone(f"anúncio não existe mais (HTTP 404): {url}")
             resp.raise_for_status()
             return resp
         except httpx.HTTPError as exc:

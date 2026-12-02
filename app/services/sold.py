@@ -45,3 +45,24 @@ def track_missing(conn: sqlite3.Connection, seen_ids: set[int], ts: str) -> list
             (ts, car_id),
         )
     return sold_ids
+
+
+def mark_gone(conn, car_id: int, ts: str) -> bool:
+    """Anúncio sumiu do site (detalhe deu 404 ou diz "já foi vendido"): vende na hora, com os
+    mesmos campos de track_missing (active=0, sold_at, sold_alert, chamado pendente →
+    'cancelled'). Só mexe em carro ativo e ainda não vendido; demo fica de fora. Se ele
+    reaparecer na listagem, track_missing reativa. Faz commit. True se marcou agora."""
+    cur = conn.execute(
+        f"""UPDATE cars SET active = 0, sold_at = ?
+            WHERE id = ? AND active = 1 AND sold_at IS NULL AND external_id NOT LIKE '{DEMO_PREFIX}%'""",
+        (ts, car_id),
+    )
+    if cur.rowcount != 1:
+        return False
+    conn.execute("INSERT INTO sold_alerts (car_id, created_at) VALUES (?, ?)", (car_id, ts))
+    conn.execute(
+        "UPDATE tickets SET status = 'cancelled', done_at = ? WHERE car_id = ? AND status = 'pending'",
+        (ts, car_id),
+    )
+    conn.commit()
+    return True
