@@ -50,9 +50,16 @@
   </div>
 </section>
 
+<nav class="quick-links" aria-label="Atalhos do Instagram">
+  <a class="btn btn-ghost btn-sm" href="/instagram/legendas-vendido">🔴 Legendas VENDIDO</a>
+  <a class="btn btn-ghost btn-sm" href="#baixou-panel">🔻 Carrossel BAIXOU O PREÇO</a>
+  <a class="btn btn-ghost btn-sm" href="/pacote-stories">📦 Pacote de stories</a>
+</nav>
+
 {% if sold %}
 <section class="section" id="sold-section">
-  <h2 class="section-title">Vendidos <span class="pill pill-sold">{{ sold | length }}</span></h2>
+  <h2 class="section-title">Vendidos <span class="pill pill-sold">{{ sold | length }}</span>
+    <a class="btn btn-ghost btn-sm" href="/instagram/legendas-vendido">Editar legenda à mão</a></h2>
   <div class="alert-list">
     {% for sold_alert in sold %}
       {% include "partials/sold_card.html" %}
@@ -71,6 +78,8 @@
   </div>
 </section>
 {% endif %}
+
+{% include "partials/baixou_panel.html" %}
 
 <section class="section">
   <h2 class="section-title">Para postar <span class="pill">{{ tickets | length }}</span></h2>

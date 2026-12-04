@@ -171,3 +171,18 @@ def clear_cache(conn=None) -> None:
     if conn is not None:
         conn.execute("DELETE FROM detail_cache")
         conn.commit()
+
+
+def stale_detail(conn, car: Car):
+    """Detalhe já guardado (memória ou detail_cache), mesmo vencido. Nunca raspa: serve para
+    carro vendido, cujo anúncio em geral já saiu do site. None se nunca foi lido."""
+    hit = _cached(car.external_id)
+    if hit is not None:
+        return hit
+    row = conn.execute("SELECT data FROM detail_cache WHERE external_id = ?", (car.external_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return _decode(row["data"])
+    except (ValueError, TypeError):
+        return None

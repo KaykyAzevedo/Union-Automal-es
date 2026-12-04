@@ -269,7 +269,8 @@ def fmt_price(price_cents: int | None) -> str | None:
 
 # ---- slides -----------------------------------------------------------------
 
-def render_cover(detail, photo: Image.Image, adj=None) -> Image.Image:
+def render_cover(detail, photo: Image.Image, adj=None, price_color=None) -> Image.Image:
+    """Capa do feed. `price_color` troca só a cor do preço (a arte BAIXOU O PREÇO destaca o novo)."""
     img = _base("capa_base.png").copy()
     x0, y0, x1, y1 = COVER_PHOTO_BOX
     z, cx, cy = norm_adj(adj, COVER_DEFAULT_ADJ)
@@ -298,7 +299,7 @@ def render_cover(detail, photo: Image.Image, adj=None) -> Image.Image:
         img.paste(patch, (cx0, cy0))
         _draw(img, "CONSULTE", **PRICE_CONSULT)
     else:
-        _draw(img, price, **PRICE)
+        _draw(img, price, **(PRICE if price_color is None else {**PRICE, "color": price_color}))
     return _paste_badges(img, detail)
 
 
@@ -486,11 +487,13 @@ def _story_text(img: Image.Image, text: str, *, style: str, cap: int, baseline: 
     img.paste(fill, (x, baseline - cap_px - pad), ink)
 
 
-def _story_price(img: Image.Image, price: str | None) -> None:
+def _story_price(img: Image.Image, price: str | None, color=None) -> None:
     if price is None:
         _story_text(img, "CONSULTE", **STORY_CONSULT)
         return
     P, C = STORY_PRICE, STORY_CENTS
+    if color is not None:
+        P = {**P, "color": color}
     for cap in range(P["cap"], 20, -2):  # encolhe o grupo "154.900," + "00" até caber
         size = max(8, round(cap / _cap_ratio(P["style"])))
         csize = max(8, round(cap * C["cap_ratio"] / _cap_ratio(C["style"])))
@@ -554,9 +557,15 @@ def story_frames(hide_seal: bool = False) -> dict:
             "cover": frame(cx1 - cx0, cy1 - cy0, COVER_DEFAULT_ADJ)}
 
 
-def render_story(detail, photo_top: Image.Image, photo_interior: Image.Image, adj_top=None, adj_int=None) -> Image.Image:
+def render_story(detail, photo_top: Image.Image, photo_interior: Image.Image, adj_top=None, adj_int=None,
+                 old_price_cents: int | None = None) -> Image.Image:
     """Stories 1080x1920: foto 1 (frente) + foto 2 (interior) + marca/modelo/KM/ano/preço/versão.
-    As duas fotos se fundem em degradê e o topo da foto 1 some em degradê sob o cabeçalho (assets)."""
+    As duas fotos se fundem em degradê e o topo da foto 1 some em degradê sob o cabeçalho (assets).
+    `old_price_cents` maior que o preço atual: selo BAIXOU com o preço antigo riscado e o novo
+    em destaque (app/encarte/baixou.py); o resto do layout não muda."""
+    from .baixou import HIGHLIGHT, draw_story_seal, shows_drop
+
+    drop = shows_drop(old_price_cents, detail.price_cents)
     fundo, frente, m1, m2, box1, box2 = _story_layers()
     img = fundo.copy()
     def_top = def_int = STORY_DEFAULT_ADJ
@@ -576,10 +585,12 @@ def render_story(detail, photo_top: Image.Image, photo_interior: Image.Image, ad
     _story_model(img, " ".join((detail.model or "").upper().split()))
     _story_text(img, f"KM: {fmt_km(detail.km)}", **STORY_KM)
     _story_text(img, f"ANO: {fmt_years(detail.year_fab, detail.year_model)}", **STORY_YEAR)
-    _story_price(img, fmt_price(detail.price_cents))
+    _story_price(img, fmt_price(detail.price_cents), HIGHLIGHT if drop else None)
     version = " ".join((detail.version or "").upper().split())
     if version:
         _story_version(img, version)
+    if drop:
+        draw_story_seal(img, old_price_cents)
     return img
 
 
@@ -588,8 +599,10 @@ _STORY_CACHE_MAX = 12  # ~3 MB por PNG
 _story_lock = threading.Lock()
 
 
-def story_png(detail, url_top: str, url_interior: str, adj_top=None, adj_int=None) -> bytes:
-    """PNG do Stories, com cache LRU em memória (chave: fotos + textos que entram na arte)."""
+def story_png(detail, url_top: str, url_interior: str, adj_top=None, adj_int=None,
+              old_price_cents: int | None = None) -> bytes:
+    """PNG do Stories, com cache LRU em memória (chave: fotos + textos que entram na arte).
+    `old_price_cents`: selo BAIXOU (ver render_story); entra na chave do cache."""
     from .photos import load_photo
 
     def_top = def_int = STORY_DEFAULT_ADJ
@@ -597,14 +610,15 @@ def story_png(detail, url_top: str, url_interior: str, adj_top=None, adj_int=Non
         def_top, def_int = story_default_adj(story_hides_site_seal(detail))
     adj_top, adj_int = norm_adj(adj_top, def_top), norm_adj(adj_int, def_int)
     key = (url_top, url_interior, adj_top, adj_int, detail.brand, detail.model, detail.version, detail.year_fab,
-           detail.year_model, detail.km, detail.price_cents, tuple(n for n, _ in cover_badges(detail)))
+           detail.year_model, detail.km, detail.price_cents, tuple(n for n, _ in cover_badges(detail)),
+           old_price_cents)
     with _story_lock:
         if key in _STORY_CACHE:
             _STORY_CACHE.move_to_end(key)
             return _STORY_CACHE[key]
     top = load_photo(url_top)
     interior = top if url_interior == url_top else load_photo(url_interior)
-    data = to_png(render_story(detail, top, interior, adj_top, adj_int))
+    data = to_png(render_story(detail, top, interior, adj_top, adj_int, old_price_cents))
     with _story_lock:
         _STORY_CACHE[key] = data
         while len(_STORY_CACHE) > _STORY_CACHE_MAX:

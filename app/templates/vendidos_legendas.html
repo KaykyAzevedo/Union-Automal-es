@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "partials/_macros.html" import when, price %}
+{% block title %}Editar legenda à mão{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Editar legenda à mão</h1>
+    <p class="muted">O Instagram não deixa o painel trocar a legenda de um post já publicado. Copie a legenda
+      com <strong>🔴 VENDIDO</strong> na primeira linha, abra o post e cole em <em>Editar</em>.</p>
+  </div>
+</section>
+
+{% if items %}
+<div class="sold-caption-list">
+  {% for item in items %}
+  <article class="card sold-caption" id="car-{{ item.id }}">
+    <div class="sold-caption-head">
+      {% if item.photo_url %}<img class="sold-img" src="{{ item.photo_url }}" alt="{{ item.nome }}" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+      <div>
+        <h3 class="sold-name">{{ item.nome }}</h3>
+        <p class="muted small">Último preço {{ price(item.preco_centavos) }} · vendido em {{ item.vendido_em[8:10] }}/{{ item.vendido_em[5:7] }}/{{ item.vendido_em[:4] }}
+          {% if item.campanha == 'baixou' %} · post do carrossel BAIXOU O PREÇO{% endif %}
+          {% if item.legenda_origem == 'gerada' %} · <span title="O post não tinha legenda gravada: esta é a legenda do Editor">legenda gerada de novo</span>{% endif %}</p>
+        <p class="small copied-at" data-copied="{{ item.legenda_vendido_em or '' }}">
+          {% if item.legenda_vendido_em %}✓ Legenda VENDIDO copiada em {{ item.legenda_vendido_em[8:10] }}/{{ item.legenda_vendido_em[5:7] }} {{ item.legenda_vendido_em[11:16] }}{% endif %}
+        </p>
+      </div>
+    </div>
+    <textarea class="input caption-box" rows="8" readonly id="caption-{{ item.id }}">{{ item.legenda }}</textarea>
+    <div class="actions">
+      <button type="button" class="btn btn-primary btn-sm" data-copy="{{ item.id }}">Copiar</button>
+      {% if item.permalink %}
+      <a class="btn btn-ghost btn-sm" href="{{ item.permalink }}" target="_blank" rel="noopener">Abrir post ↗</a>
+      {% else %}
+      <span class="muted small">Sem link do post gravado (post antigo, feito fora do painel).</span>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty">
+  <div class="empty-icon">✓</div>
+  <p><strong>Nenhum vendido com post do feed registrado.</strong></p>
+  <p class="muted">Aparecem aqui os carros vendidos que foram publicados pelo painel (ou recuperados do perfil).</p>
+</div>
+{% endif %}
+
+<script>
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-copy]');
+    if (!btn) return;
+    var id = btn.dataset.copy;
+    var box = document.getElementById('caption-' + id);
+    var done = function () {
+      btn.textContent = '✓ Copiada';
+      fetch('/instagram/marcar-vendido/' + id, { method: 'POST' }).then(function (r) { return r.json(); })
+        .then(function (data) {
+          var at = data && data.legenda_vendido_em;
+          var p = btn.closest('article').querySelector('.copied-at');
+          if (at && p) p.textContent = '✓ Legenda VENDIDO copiada em ' + at.slice(8, 10) + '/' + at.slice(5, 7) + ' ' + at.slice(11, 16);
+        }).catch(function () {});
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(box.value).then(done, function () { box.select(); document.execCommand('copy'); done(); });
+    } else {
+      box.select(); document.execCommand('copy'); done();
+    }
+  });
+</script>
+{% endblock %}

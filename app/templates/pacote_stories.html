@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "partials/_macros.html" import money %}
+{% block title %}Pacote de stories{% endblock %}
+{% block head %}<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Pacote de stories</h1>
+    <p class="muted">Estoque de agora ({{ pack.total }} carros com foto, {{ pack.data[8:10] }}/{{ pack.data[5:7] }}/{{ pack.data[:4] }}).
+      Vendidos saem sozinhos e o preço é o atual. Quem baixou de preço leva o selo <strong>BAIXOU</strong>.</p>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-primary" id="pack-zip">⬇ Baixar ZIP</button>
+  </div>
+</section>
+<p class="zip-status" id="pack-zip-status" hidden></p>
+<p class="muted small">O ZIP é montado aqui no navegador, um story por vez (o servidor da Vercel não devolve
+  arquivos acima de 4,5 MB). Se preferir, baixe em partes:
+  {% for part in pack.zip.partes %}<a href="/pacote-stories.zip?parte={{ part.parte }}">parte {{ part.parte }}</a>{{ ', ' if not loop.last }}{% endfor %}.</p>
+
+<section class="section">
+  <h2 class="section-title">Texto para o WhatsApp</h2>
+  <textarea class="input caption-box" rows="10" id="pack-whatsapp" readonly>{{ pack.whatsapp }}</textarea>
+  <div class="actions"><button type="button" class="btn btn-ghost btn-sm" id="pack-copy">Copiar texto</button></div>
+</section>
+
+{% for secao in pack.secoes %}
+<section class="section">
+  <h2 class="section-title">{{ secao.emoji }} {{ secao.titulo }} <span class="pill">{{ secao.total }}</span></h2>
+  {% if secao.stories %}
+  <div class="story-grid">
+    {% for s in secao.stories %}
+    <figure class="story-thumb" data-id="{{ s.id }}" data-path="{{ s.pasta }}/{{ s.arquivo_pacote }}">
+      <img src="/pacote-stories/{{ s.id }}.jpg" alt="{{ s.nome_curto }}" loading="lazy">
+      <figcaption class="small">
+        <strong>{{ s.nome_curto }}</strong><br>
+        {% if s.preco_baixou %}<s class="price-old">{{ money(s.preco_anterior_centavos) }}</s> → {% endif %}{{ money(s.preco_atual_centavos, 'Sob consulta') }}<br>
+        <a href="/pacote-stories/{{ s.id }}.jpg?download=true">Baixar</a>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">Nenhum carro nesta seção.</p>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% if pack.sem_foto %}
+<section class="section">
+  <h2 class="section-title">Sem foto (fora do pacote) <span class="pill pill-muted">{{ pack.sem_foto | length }}</span></h2>
+  <ul class="small">{% for item in pack.sem_foto %}<li>{{ item.nome }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<script>
+  (function () {
+    var copy = document.getElementById('pack-copy');
+    var text = document.getElementById('pack-whatsapp');
+    copy.addEventListener('click', function () {
+      var ok = function () { copy.textContent = '✓ Copiado'; };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text.value).then(ok);
+      else { text.select(); document.execCommand('copy'); ok(); }
+    });
+    var btn = document.getElementById('pack-zip');
+    var status = document.getElementById('pack-zip-status');
+    function say(msg, kind) { status.hidden = false; status.className = 'zip-status' + (kind ? ' is-' + kind : ''); status.textContent = msg; }
+    btn.addEventListener('click', async function () {
+      if (!window.JSZip) { say('Não carregou o gerador de ZIP: use os links das partes.', 'error'); return; }
+      var items = Array.prototype.slice.call(document.querySelectorAll('.story-thumb'));
+      var zip = new JSZip();
+      btn.disabled = true;
+      try {
+        for (var i = 0; i < items.length; i++) {
+          say('Gerando ' + (i + 1) + ' de ' + items.length + '…');
+          var r = await fetch('/pacote-stories/' + items[i].dataset.id + '.jpg');
+          if (!r.ok) throw new Error('story ' + items[i].dataset.id + ': HTTP ' + r.status);
+          zip.file(items[i].dataset.path, await r.blob());
+        }
+        zip.file('whatsapp.txt', text.value);
+        var blob = await zip.generateAsync({ type: 'blob' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'stories-semana-{{ pack.data }}.zip';
+        document.body.appendChild(a); a.click(); a.remove();
+        say('ZIP pronto (' + items.length + ' stories).', 'ok');
+      } catch (e) { say('Falhou: ' + e.message, 'error'); }
+      btn.disabled = false;
+    });
+  })();
+</script>
+{% endblock %}

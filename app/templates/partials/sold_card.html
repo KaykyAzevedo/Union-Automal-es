@@ -8,7 +8,8 @@
     <h3 class="sold-name">{{ sold_alert.car.name }}</h3>
     <p class="sold-price"><span class="muted small">Último preço</span> {{ price(sold_alert.car.price_cents) }}</p>
     <p class="muted small">Vendido em {{ when(sold_alert.car.sold_at or sold_alert.created_at, '%d/%m %H:%M') }}</p>
-    <p class="sold-reminder">📣 Atualize o post no Instagram (marcar como <strong>VENDIDO</strong>)</p>
+    <p class="sold-reminder">📣 Atualize o post no Instagram (marcar como <strong>VENDIDO</strong>) ·
+      <a href="/instagram/legendas-vendido#car-{{ sold_alert.car.id }}">legenda pronta</a></p>
   </div>
   <div class="sold-actions">
     <button class="btn btn-sm btn-sold"

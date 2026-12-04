@@ -422,6 +422,67 @@ def instagram_publicar_story(car_id: int, request: Request, forcar: bool = False
     return run_publish(conn, request, car_id, "story", body, origin="painel", forcar=forcar, simular=simular)
 
 
+# ---- legenda VENDIDO, carrossel BAIXOU O PREÇO e pacote de stories (sessão do painel) ----
+from .ig_api import (  # noqa: E402
+    BaixouIn,
+    baixou_listing,
+    baixou_preview,
+    run_publish_baixou,
+    sold_caption_response,
+)
+from .bot_api import pack_story_response, pack_zip_response  # noqa: E402
+
+
+@app.get("/instagram/legendas-vendido", response_class=HTMLResponse)
+def legendas_vendido(request: Request, conn=Depends(db.get_conn)):
+    """"Editar legenda à mão": vendidos com post do feed, legenda VENDIDO pronta para colar."""
+    from .services.sold_caption import sold_with_posts
+
+    return templates.TemplateResponse(request, "vendidos_legendas.html", {"items": sold_with_posts(conn)},
+                                      headers=NO_STORE)
+
+
+@app.post("/instagram/marcar-vendido/{car_id}")
+def instagram_marcar_vendido(car_id: int, conn=Depends(db.get_conn)):
+    """O botão Copiar chama aqui (mesma função do bot): registra que a legenda VENDIDO foi copiada."""
+    return sold_caption_response(conn, car_id)
+
+
+@app.get("/instagram/preco-baixou")
+def instagram_preco_baixou(fotos: str | None = None, conn=Depends(db.get_conn)):
+    return baixou_listing(conn, fotos, "/instagram/preco-baixou/{id}.jpg")
+
+
+@app.get("/instagram/preco-baixou/{car_id}.jpg")
+def instagram_preco_baixou_slide(car_id: int, conn=Depends(db.get_conn)):
+    return baixou_preview(conn, car_id)
+
+
+@app.post("/instagram/publicar-preco-baixou")
+def instagram_publicar_preco_baixou(request: Request, simular: bool = False, fotos: str | None = None,
+                                    body: BaixouIn | None = Body(default=None), conn=Depends(db.get_conn)):
+    """O mesmo publicar do bot, com a sessão do painel. A confirmação fica no botão."""
+    return run_publish_baixou(conn, request, body, fotos, origin="painel", simular=simular)
+
+
+@app.get("/pacote-stories", response_class=HTMLResponse)
+def pacote_stories(request: Request, conn=Depends(db.get_conn)):
+    from .services.pack import weekly_pack
+
+    return templates.TemplateResponse(request, "pacote_stories.html", {"pack": weekly_pack(conn)},
+                                      headers=NO_STORE)
+
+
+@app.get("/pacote-stories/{car_id}.jpg")
+def pacote_story(car_id: int, download: bool = False, conn=Depends(db.get_conn)):
+    return pack_story_response(conn, car_id, download=download)
+
+
+@app.get("/pacote-stories.zip")
+def pacote_stories_zip(parte: int | None = None, conn=Depends(db.get_conn)):
+    return pack_zip_response(conn, parte)
+
+
 def _price_flag_response(request: Request, conn, alert_id: int, which: str):
     """Marca um status do alerta. Some da lista quando os dois estão feitos."""
     if bot_service.mark_price_flag(conn, alert_id, which) is None:

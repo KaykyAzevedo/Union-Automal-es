@@ -1,6 +1,17 @@
-"""Pacote semanal e stories do dia. Só lista e monta texto: cada PNG sai em
-GET /api/carros/{id}/story.png (cabe na Vercel; gerar os ~40 de uma vez não cabe
-no tempo nem nos 4,5 MB)."""
+"""Pacote semanal e stories do dia.
+
+O pacote semanal (substitui a pasta manual do Drive) sai sempre do estoque ATUAL: só
+carros à venda (vendido sai sozinho), preço atual do banco, e três seções:
+"Novos da semana" (entrada nos últimos 7 dias), "Baixou o preço" (queda nos últimos 7
+dias ou alerta de preço caiu aberto) e "Demais carros". O manifesto é gerado na hora;
+as artes usam o cache do story_png, cuja chave leva o preço atual e o antigo (preço
+mudou ou carro vendeu = outra arte / fora da lista).
+
+Limites da Vercel (4,5 MB por resposta, 300 s): cada story do pacote sai em JPEG de até
+PACK_JPEG_MAX (~0,85 MB) e o ZIP é dividido em partes de STORIES_PER_PART stories
+(5 × 0,85 MB < 4,5 MB). O painel monta o ZIP inteiro no navegador baixando um story
+por vez; o bot baixa parte a parte (`/api/pacote-stories.zip?parte=N`).
+"""
 from __future__ import annotations
 
 import random
@@ -61,19 +72,60 @@ def _open_drops(conn) -> dict[int, dict]:
     return found
 
 
-def _filename(seq: int, drop: bool, label: dict, car_id: int) -> str:
+def _filename(seq: int, drop: bool, label: dict, car_id: int, ext: str = "png") -> str:
     tag = "PRECO-BAIXOU-" if drop else ""
     stem = _slug("-".join(p for p in (label["marca"], label["modelo"], str(label["ano"] or "")) if p))
-    return f"{seq:02d}-{tag}{stem}-{car_id}.png"
+    return f"{seq:02d}-{tag}{stem}-{car_id}.{ext}"
+
+
+NEW_DAYS = 7
+SECTIONS = (
+    ("novos", "Novos da semana", "1 - Novos da semana", "🆕"),
+    ("baixou", "Baixou o preço", "2 - Baixou o preço", "🔻"),
+    ("demais", "Demais carros", "3 - Demais carros", "🚘"),
+)
+STORIES_PER_PART = 5
+PACK_JPEG_MAX = 850_000
+
+
+def _recent_drops(conn, today: date) -> dict[int, dict]:
+    """Queda por carro: alerta aberto OU criado nos últimos NEW_DAYS dias. `old` = o maior preço
+    antigo entre eles; `created_at` = o alerta mais recente (ordem da lista)."""
+    since = today - timedelta(days=NEW_DAYS - 1)
+    found: dict[int, dict] = {}
+    for row in conn.execute(
+            """SELECT car_id, old_price_cents, created_at, dismissed FROM price_alerts ORDER BY created_at, id"""):
+        created = db.from_iso(row["created_at"])
+        if row["dismissed"] and (created is None or created.astimezone(db.TZ).date() < since):
+            continue
+        item = found.setdefault(row["car_id"], {"old": row["old_price_cents"], "created_at": row["created_at"]})
+        item["old"] = max(item["old"], row["old_price_cents"])
+        item["created_at"] = row["created_at"]
+    return found
+
+
+def _is_new(row, entrada: date | None, today: date) -> bool:
+    if entrada is None or (row["in_baseline"] and not row["listed_at"]):
+        return False  # registro inicial sem data do site: entrada real desconhecida
+    return entrada >= today - timedelta(days=NEW_DAYS - 1)
+
+
+def _reais(cents: int | None) -> str:
+    if cents is None:
+        return "consulte"
+    return "R$ " + f"{int(cents) // 100:,}".replace(",", ".")
 
 
 def weekly_pack(conn, today: date | None = None) -> dict:
-    """Stories de todos os carros à venda com foto. Quedas de preço vêm primeiro.
+    """Stories de todos os carros à venda com foto, no preço atual, em três seções.
 
-    Não gera PNG. Cada item traz `story_url` para baixar um story por vez.
+    Não gera imagem. `stories` (lista plana, compatível): quedas primeiro, depois do mais novo
+    para o mais antigo. `secoes`: a mesma lista agrupada (novos, baixou, demais); um carro novo
+    que já baixou fica em "Baixou o preço". Cada item traz `story_url` (o story.png de sempre) e
+    `story_jpg_url` (o do pacote: preço atual e selo BAIXOU quando caiu).
     """
     today = today or db.now().date()
-    drops = _open_drops(conn)
+    drops = _recent_drops(conn, today)
     ready, skipped = [], []
     for row in _rows(conn):
         if not _for_sale(row):
@@ -81,24 +133,25 @@ def weekly_pack(conn, today: date | None = None) -> dict:
         if not row["photo_url"]:
             skipped.append({"id": row["id"], "nome": row["name"], "motivo": "sem foto principal"})
             continue
-        label = _label(row)
-        alert = drops.get(row["id"])
-        ready.append({
-            "row": row,
-            "label": label,
-            "alert": alert,
-            "entrada": _entry(row),
-        })
+        drop = drops.get(row["id"])
+        if drop is not None and not (row["price_cents"] is not None and row["price_cents"] < drop["old"]):
+            drop = None  # preço voltou a subir (ou sumiu): sem selo
+        entrada = _entry(row)
+        secao = "baixou" if drop is not None else ("novos" if _is_new(row, entrada, today) else "demais")
+        ready.append({"row": row, "label": _label(row), "alert": drop, "entrada": entrada, "secao": secao})
     ready.sort(key=lambda item: (
         0 if item["alert"] is not None else 1,
         -(db.from_iso(item["alert"]["created_at"]).timestamp() if item["alert"] is not None else 0),
         -(item["entrada"].toordinal() if item["entrada"] else 0),
         -item["row"]["id"],
     ))
+    counters = {key: 0 for key, *_ in SECTIONS}
+    folders = {key: folder for key, _t, folder, _e in SECTIONS}
     stories = []
     for seq, item in enumerate(ready, start=1):
         row, label, alert = item["row"], item["label"], item["alert"]
         drop = alert is not None
+        counters[item["secao"]] += 1
         stories.append({
             "ordem": seq,
             "id": row["id"],
@@ -107,20 +160,129 @@ def weekly_pack(conn, today: date | None = None) -> dict:
             "modelo": label["modelo"],
             "ano": label["ano"],
             "arquivo": _filename(seq, drop, label, row["id"]),
+            "secao": item["secao"],
+            "pasta": folders[item["secao"]],
+            "arquivo_pacote": _filename(counters[item["secao"]], drop, label, row["id"], "jpg"),
+            "entrada": item["entrada"].isoformat() if item["entrada"] else None,
             "preco_baixou": drop,
-            "preco_anterior_centavos": alert["old_price_cents"] if drop else None,
+            "preco_anterior_centavos": alert["old"] if drop else None,
             "preco_atual_centavos": row["price_cents"],
             "story_url": f"/api/carros/{row['id']}/story.png",
+            "story_jpg_url": f"/api/pacote-stories/{row['id']}.jpg",
         })
+    secoes = []
+    for key, title, folder, emoji in SECTIONS:
+        items = [s for s in stories if s["secao"] == key]
+        if key != "baixou":
+            items.sort(key=lambda s: (s["entrada"] or "", s["id"]), reverse=True)
+        else:
+            items.sort(key=lambda s: (-(s["preco_anterior_centavos"] - (s["preco_atual_centavos"] or 0)), s["id"]))
+        secoes.append({"chave": key, "titulo": title, "pasta": folder, "emoji": emoji, "total": len(items),
+                       "stories": items})
+    # numeração do arquivo dentro da pasta segue a ordem da seção
+    for secao in secoes:
+        for n, story in enumerate(secao["stories"], start=1):
+            story["arquivo_pacote"] = re.sub(r"^\d+", f"{n:02d}", story["arquivo_pacote"])
+    ordered = [s for secao in secoes for s in secao["stories"]]
+    parts = [ordered[i:i + STORIES_PER_PART] for i in range(0, len(ordered), STORIES_PER_PART)]
     mensagem = _weekly_message(today, stories, skipped)
     return {
         "gerado_em": db.now().isoformat(),
         "data": today.isoformat(),
         "total": len(stories),
         "mensagem": mensagem,
+        "whatsapp": whatsapp_text(today, secoes),
         "stories": stories,
+        "secoes": secoes,
+        "zip": {
+            "stories_por_parte": STORIES_PER_PART,
+            "partes": [{"parte": n, "url": f"/api/pacote-stories.zip?parte={n}", "ids": [s["id"] for s in part]}
+                       for n, part in enumerate(parts, start=1)],
+        },
         "sem_foto": skipped,
     }
+
+
+def whatsapp_text(today: date, secoes: list[dict]) -> str:
+    """Lista para o WhatsApp, nas mesmas seções, com o preço atual e o contato da loja."""
+    from ..encarte.caption import CONTACT
+
+    lines = [f"🚗 *Estoque Union Veículos* — {today.strftime('%d/%m/%Y')}"]
+    for secao in secoes:
+        if not secao["stories"]:
+            continue
+        lines += ["", f"{secao['emoji']} *{secao['titulo']}*"]
+        for story in secao["stories"]:
+            if story["preco_baixou"]:
+                lines.append(f"• {story['nome_curto']} — de ~{_reais(story['preco_anterior_centavos'])}~ "
+                             f"por *{_reais(story['preco_atual_centavos'])}*")
+            else:
+                lines.append(f"• {story['nome_curto']} — {_reais(story['preco_atual_centavos'])}")
+    lines += ["", CONTACT]
+    return "\n".join(lines) + "\n"
+
+
+def pack_item(conn, car_id: int, today: date | None = None) -> dict | None:
+    pack = weekly_pack(conn, today)
+    return next((s for s in pack["stories"] if s["id"] == car_id), None)
+
+
+def story_jpeg(conn, item: dict) -> bytes:
+    """Story do pacote em JPEG: preço atual do banco e, se caiu, o selo BAIXOU. Fotos = a
+    escolha salva do Editor ou a heurística (a mesma do story.png)."""
+    import io
+
+    import httpx
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from .. import main as panel
+    from ..encarte.render import story_png
+
+    car = panel._car_or_404(conn, item["id"])
+    detail = panel._detail_or_502(car, conn)
+    if item["preco_atual_centavos"] is not None:
+        from dataclasses import replace
+
+        detail = replace(detail, price_cents=item["preco_atual_centavos"])
+    url_top, url_int = panel._story_urls(detail, None, conn, car.id)
+    try:
+        png = story_png(detail, url_top, url_int, old_price_cents=item["preco_anterior_centavos"])
+    except (httpx.HTTPError, OSError) as exc:
+        raise HTTPException(502, f"Falha ao baixar/abrir a foto: {exc}") from exc
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    for quality in (85, 78, 70, 62, 55):
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=quality, optimize=True)
+        if buf.tell() <= PACK_JPEG_MAX:
+            break
+    return buf.getvalue()
+
+
+def pack_zip(conn, parte: int | None = None, today: date | None = None, render=None) -> tuple[bytes, str]:
+    """ZIP com as pastas "1 - Novos da semana", "2 - Baixou o preço", "3 - Demais carros" e
+    whatsapp.txt. `parte` (1-based) = só aquele pedaço de STORIES_PER_PART stories (cabe na
+    Vercel); sem `parte`, tudo (local). ValueError se a parte não existe."""
+    import zipfile
+    from io import BytesIO
+
+    render = render or story_jpeg
+    pack = weekly_pack(conn, today)
+    ordered = [s for secao in pack["secoes"] for s in secao["stories"]]
+    name = f"stories-semana-{pack['data']}"
+    if parte is not None:
+        total = max(1, -(-len(ordered) // STORIES_PER_PART))
+        if not 1 <= parte <= total:
+            raise ValueError(f"parte inválida: 1 a {total}")
+        ordered = ordered[(parte - 1) * STORIES_PER_PART: parte * STORIES_PER_PART]
+        name += f"-parte-{parte}-de-{total}"
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:  # JPEG já é comprimido
+        for story in ordered:
+            zf.writestr(f"{story['pasta']}/{story['arquivo_pacote']}", render(conn, story))
+        if parte in (None, 1):
+            zf.writestr("whatsapp.txt", pack["whatsapp"].encode("utf-8"))
+    return buf.getvalue(), name + ".zip"
 
 
 def _weekly_message(today: date, stories: list[dict], skipped: list[dict]) -> str:

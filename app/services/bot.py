@@ -103,7 +103,7 @@ def _post_dict(row, repetido: bool = False, chamado_concluido: bool = False) -> 
 def _find_same_day(conn, car_id: int, kind: str, day: date):
     rows = conn.execute(
         "SELECT id, car_id, kind, posted_at, origin FROM car_posts WHERE car_id = ? AND kind = ? "
-        "ORDER BY posted_at DESC, id DESC",
+        "AND campanha IS NULL ORDER BY posted_at DESC, id DESC",
         (car_id, kind),
     )
     for row in rows:
@@ -175,11 +175,15 @@ def mark_car_posted(conn, car_id: int, kind: str, when: datetime | None = None,
 
 
 def record_ig_post(conn, car_id: int, kind: str, media_id: str, permalink: str | None,
-                   origin: str = "api") -> dict | None:
+                   origin: str = "api", *, caption: str | None = None, campanha: str | None = None,
+                   commit: bool = True) -> dict | None:
     """Grava o post feito pela Graph API e liga o mesmo status Postado do painel.
 
     Sempre insere uma linha nova (o `forcar=true` da publicação pode repetir o dia).
-    O botão manual continua sem duplicar o mesmo tipo no mesmo dia.
+    O botão manual continua sem duplicar o mesmo tipo no mesmo dia. `caption` é a legenda
+    publicada (vira a base da legenda VENDIDO); `campanha` = None no post do próprio carro,
+    'baixou' no carrossel BAIXOU O PREÇO (uma linha por carro, o mesmo media_id).
+    A linha não depende do carro estar à venda: marcar vendido não apaga nada.
     """
     if kind not in KINDS or origin not in ORIGINS:
         raise PostError("tipo ou origem inválidos")
@@ -196,13 +200,15 @@ def record_ig_post(conn, car_id: int, kind: str, media_id: str, permalink: str |
         return None
     when = db.now()
     when_iso = db.to_iso(when)
-    closed = _ensure_posted(conn, car, when_iso)
+    # o carrossel BAIXOU não é o post do carro: não liga `posted` nem fecha chamado
+    closed = _ensure_posted(conn, car, when_iso) if campanha is None else False
     cur = conn.execute(
-        "INSERT INTO car_posts (car_id, kind, posted_at, origin, ig_media_id, permalink) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (car_id, kind, when_iso, origin, media_id, permalink),
+        "INSERT INTO car_posts (car_id, kind, posted_at, origin, ig_media_id, permalink, caption, campanha) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (car_id, kind, when_iso, origin, media_id, permalink, caption, campanha),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     row = conn.execute(
         "SELECT id, car_id, kind, posted_at, origin, ig_media_id, permalink FROM car_posts WHERE id = ?",
         (cur.lastrowid,),
@@ -217,7 +223,8 @@ def kind_times(conn, car_id: int) -> dict:
     """Último instante de cada tipo (`feed` e `story`), ou None se esse tipo nunca foi gravado."""
     found: dict[str, datetime | None] = {"feed": None, "story": None}
     rows = conn.execute(
-        "SELECT kind, posted_at FROM car_posts WHERE car_id = ? ORDER BY posted_at DESC, id DESC",
+        "SELECT kind, posted_at FROM car_posts WHERE car_id = ? AND campanha IS NULL "
+        "ORDER BY posted_at DESC, id DESC",
         (car_id,),
     )
     for row in rows:
@@ -227,7 +234,8 @@ def kind_times(conn, car_id: int) -> dict:
 
 
 def post_marks(conn, car) -> dict:
-    """Estado dos botões do Editor.
+    """Estado dos botões do Editor. Só conta o post do próprio carro (`campanha IS NULL`):
+    aparecer no carrossel BAIXOU O PREÇO não é o post do carro.
 
     Feed fica marcado se existe histórico `feed`, ou se o carro já está `posted` sem
     nenhum histórico (registro inicial ou Feito antigo: o post do feed já contava).
@@ -239,7 +247,7 @@ def post_marks(conn, car) -> dict:
     links = {"feed": None, "story": None}
     media = {"feed": None, "story": None}
     rows = conn.execute(
-        "SELECT kind, permalink, ig_media_id FROM car_posts WHERE car_id = ? "
+        "SELECT kind, permalink, ig_media_id FROM car_posts WHERE car_id = ? AND campanha IS NULL "
         "ORDER BY posted_at DESC, id DESC",
         (car.id,),
     )
@@ -263,7 +271,7 @@ def post_marks(conn, car) -> dict:
 
 def latest_post(conn, car_id: int) -> dict | None:
     row = conn.execute(
-        "SELECT id, car_id, kind, posted_at, origin FROM car_posts WHERE car_id = ? "
+        "SELECT id, car_id, kind, posted_at, origin FROM car_posts WHERE car_id = ? AND campanha IS NULL "
         "ORDER BY posted_at DESC, id DESC LIMIT 1",
         (car_id,),
     ).fetchone()
@@ -431,7 +439,7 @@ def daily_queue(conn, today: date | None = None) -> dict:
     for item in conn.execute(
             """SELECT p.car_id, p.kind, p.posted_at, p.origin FROM car_posts p
                JOIN cars c ON c.id = p.car_id
-               WHERE c.external_id NOT LIKE ?
+               WHERE c.external_id NOT LIKE ? AND p.campanha IS NULL
                ORDER BY p.posted_at, p.id""",
             (DEMO_PREFIX + "%",)):
         slot = posts.setdefault(item["car_id"], {"feed": None, "story": None, "last": None})
