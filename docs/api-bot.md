@@ -27,7 +27,9 @@ chamado pendente vira `done`. O botão **Marcar postado** do Estoque e os botõe
 painel, origem `painel`).
 
 `POST /api/instagram/publicar/{id}/feed` e `.../story`, quando a Graph API confirma a
-publicação, fazem o mesmo e ainda guardam `ig_media_id` e `permalink`. Não chame
+publicação, fazem o mesmo e ainda guardam `ig_media_id`, `permalink` (lido com
+`GET /{media-id}?fields=permalink` logo depois; se essa leitura falhar fica `null`) e, no
+feed, a legenda publicada (`car_posts.caption`, base da legenda VENDIDO). Não chame
 `/postado` de novo depois de um 200: já ficou marcado. Se a publicação falhar, nada é marcado.
 
 O mesmo tipo no mesmo dia (fuso America/Sao_Paulo) não duplica o histórico: a resposta
@@ -38,7 +40,18 @@ Alertas de **preço caiu** e **vendido** continuam sendo `price_alerts.dismissed
 como tratados.
 
 A tabela `car_posts` é criada sozinha na subida do app (SQLite e Postgres). Não há SQL
-manual.
+manual. As colunas novas (`caption`, `campanha`, `sold_caption_at`) entram pela mesma
+migração idempotente das outras.
+
+Marcar o carro como vendido (2 coletas sem ele, ou o anúncio dar 404/"já foi vendido")
+**não apaga** o histórico: o post do feed continua em `car_posts` e em `vendidos[].carro.posts.feed`.
+Quando `posts.feed` vem `null` num vendido, é porque aquele carro foi postado antes deste
+histórico existir (registro inicial, Feito antigo ou post feito direto no app). Para esses,
+veja `POST /api/instagram/backfill-posts`.
+
+`campanha`: `null` é o post do próprio carro. `baixou` é o carrossel BAIXOU O PREÇO (uma
+linha por carro, o mesmo `ig_media_id`). Linhas de campanha **não** contam como o post do
+carro: não mudam `postado`, `ultimo_feed`, `ultimo_post` nem a trava "feed já postado".
 
 ## Variável na Vercel
 
@@ -212,6 +225,118 @@ O painel tem os mesmos POST em `/instagram/publicar/{id}/feed` e `.../story` (se
 admin, não o Bearer). Os botões **Publicar no Feed** e **Publicar Story** pedem confirmação
 antes de chamar.
 
+### Legenda VENDIDO: `POST /api/instagram/marcar-vendido/{id}`
+
+A Graph API não edita a legenda de um post publicado. Esta rota **não escreve no Instagram**:
+devolve a legenda pronta para colar à mão no post (Editar, no app).
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/instagram/marcar-vendido/12
+```
+
+`200`:
+
+```json
+{"ok": true, "id": 12, "nome": "CHEVROLET TRACKER ... 2025/2026", "vendido_em": "2026-12-03T18:00:00-03:00",
+ "permalink": "https://www.instagram.com/p/AbC/", "media_id": "17890000000000001", "post_id": 9,
+ "campanha": null, "legenda": "🔴 VENDIDO\n\n🚘 CHEVROLET TRACKER ...", "legenda_origem": "post",
+ "legenda_vendido_em": "2026-12-04T10:00:00-03:00"}
+```
+
+- `legenda`: a legenda original com `🔴 VENDIDO` na primeira linha e uma linha em branco.
+  Sem legenda gravada (post antigo), é gerada de novo pelo mesmo modelo do Editor, com o
+  detalhe já guardado do anúncio ou, sem ele, o nome e o último preço (`legenda_origem: "gerada"`).
+- `permalink` e `media_id`: o post do feed do próprio carro (o mais recente); sem ele, o do
+  carrossel BAIXOU em que ele entrou; `null` se nenhum foi registrado.
+- Cada chamada grava `legenda_vendido_em` (quando a legenda foi gerada/copiada).
+
+`404` carro inexistente. `409` carro não está vendido (ou foi marcado "não foi venda").
+
+No painel: **Painel → Editar legenda à mão** (`/instagram/legendas-vendido`, também no card
+de cada vendido): lista os vendidos que têm post do feed, cada um com a legenda numa caixa,
+o botão **Copiar** (copia e registra a data) e **Abrir post**.
+
+### `POST /api/instagram/backfill-posts` (recuperar posts antigos, só leitura)
+
+Lê a mídia recente da conta (`GET /{ig-user}/media?fields=id,caption,permalink,timestamp`,
+paginado, até `limite` itens, padrão 200, máx. 500) e casa com carros que ainda não têm post
+do feed registrado. **Padrão: `simular=true`**, que só devolve as propostas. Nunca escreve no Instagram.
+
+Só casa quando é seguro: a legenda tem o título inteiro do anúncio (nome sem o ano, 3+ palavras)
+**e** o ano do anúncio na linha `Ano:` ou um preço que o carro já teve; e o par é único (a mídia
+casa um carro só e o carro uma mídia só). O resto volta em `ambiguos`, sem gravar.
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  "https://union-automal-es.vercel.app/api/instagram/backfill-posts?simular=true"
+
+# gravar as propostas
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  "https://union-automal-es.vercel.app/api/instagram/backfill-posts?simular=false"
+```
+
+Resposta: `analisados`, `ja_registrados`, `propostas[]` (`media_id`, `permalink`, `data`,
+`carro_id`, `nome`), `ambiguos[]`, `gravados`. Com `simular=false` cada proposta vira uma
+linha `car_posts` (feed, origem `backfill`, data do post, `ig_media_id`, `permalink`,
+legenda) e o carro fica Postado como no publicar.
+
+### Carrossel BAIXOU O PREÇO
+
+Um post no feed com os carros que baixaram de preço. Entram os alertas de `preco_caiu[]`
+ainda sem `postado_novo_preco`, de carros à venda (vendido sai) com foto e preço atual
+abaixo do antigo. Vários alertas abertos do mesmo carro viram um slide: **de** = o maior preço
+antigo, **por** = o preço atual. Ordem: maior queda em reais, depois maior queda em %. No
+máximo 10. Um carro só vira post de imagem única.
+
+Arte 1080×1350 no estilo do encarte: a capa do carro (marca, modelo, versão, KM, ano), faixa
+**BAIXOU O PREÇO**, o preço antigo riscado e o novo em destaque.
+
+```bash
+# lista (o mesmo que o painel mostra) e a prévia de cada slide
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
+  https://union-automal-es.vercel.app/api/instagram/preco-baixou
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" -o slide.jpg \
+  https://union-automal-es.vercel.app/api/instagram/preco-baixou/23.jpg
+
+# simular: monta URLs (domínio público de produção) e legenda, não chama a Graph API
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" \
+  "https://union-automal-es.vercel.app/api/instagram/publicar-preco-baixou?simular=true"
+
+# publicar só estes carros, nesta ordem
+curl -sS -X POST -H "Authorization: Bearer $BOT_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"fotos": [23, 1, 38]}' \
+  https://union-automal-es.vercel.app/api/instagram/publicar-preco-baixou
+```
+
+`fotos` aqui são **ids de carro** (não índices de foto), na ordem dos slides: `?fotos=23,1,38`
+na query ou `"fotos": [23, 1, 38]` no body (o body vence). Body também aceita `legenda`
+(até 2200). Sem `fotos`, as 10 maiores quedas.
+
+`GET /api/instagram/preco-baixou` devolve `total_candidatos`, `itens`, `formato`, `legenda` e
+`slides[]` (`ordem`, `carro_id`, `nome`, `titulo`, `preco_anterior_centavos`,
+`preco_novo_centavos`, `queda_centavos`, `queda_pct`, `alerta_ids`, `preview_url`).
+
+Legenda gerada: `🔻 BAIXOU O PREÇO!`, uma linha por carro `🚘 Jaguar F-PACE 2023 — de R$ 319.900,00
+por R$ 279.900,00`, o contato da loja e `#UnionVeiculos #BaixouOPreço #Seminovos #CarrosRJ #RioDeJaneiro`.
+
+A publicação real usa o mesmo caminho do feed normal (filhos criados e consultados em
+paralelo, cota, `media_publish`, permalink) e a mesma trava de pedido em andamento: um
+segundo pedido enquanto o primeiro publica recebe `409` com `em_andamento: true`. No 200:
+cada carro ganha uma linha `car_posts` (`campanha: "baixou"`, mesmo `ig_media_id`,
+`permalink` e legenda) e os alertas usados ganham `postado_novo_preco` (o mesmo
+`price_alerts.posted_at` do botão "Postar novo preço"). `simular=true` não grava nada.
+
+`400` `fotos` inválido, repetido, mais de 10, ou carro fora da lista. `404` nenhuma queda
+esperando post. `409` em andamento, carro vendido no meio do caminho, ou queda já postada.
+Demais códigos iguais ao publicar do feed.
+
+A imagem que a Meta baixa é `/api/instagram/midia/baixou/{id}.jpg?exp=&old=&new=&sig=`
+(HMAC com os dois preços, 15 min, sem Bearer).
+
+No painel: **Painel → Carrossel BAIXOU O PREÇO** (abaixo de "Preço caiu"): **Ver prévia**
+mostra as miniaturas e a legenda; **Publicar no Feed** pede confirmação.
+
 ### Queda de preço: dois status
 
 Cada alerta tem duas datas, independentes:
@@ -287,32 +412,64 @@ curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
 
 O cron consulta a cota de 50 posts em 24 h antes de publicar e para se não houver vaga. Carro sem foto (422) é pulado. Cada story publicado grava `ultimo_story` pela mesma função da publicação manual. O log de cada execução traz início, fim, se foi simulado, os carros (`id` e `media_id`) e os erros.
 
-### `GET /api/pacote-stories`
+### Pacote de stories da semana: `GET /api/pacote-stories`
 
-Pacote da segunda, 8h. Não devolve ZIP: um story PNG fica em torno de 3 MB e o estoque inteiro estoura os 4,5 MB e o tempo da função. A rota devolve o manifesto e o texto do WhatsApp. O bot baixa um `story_url` por vez (a mesma rota de sempre).
+Substitui a pasta manual do Drive. Sempre gerado na hora a partir do estoque **atual**:
+vendido sai sozinho, preço é o atual do banco. Três seções:
 
-- Todos os carros à venda com foto. Vendidos ficam de fora.
-- Quem baixou de preço (alerta ainda aberto) vem primeiro. O arquivo leva `PRECO-BAIXOU` e o modelo/ano, por exemplo `01-PRECO-BAIXOU-chevrolet-tracker-2026-12.png`.
-- `mensagem`: título com a data, total de carros e uma linha `preço antigo → preço novo` para cada queda. No fim, quem ficou de fora por falta de foto.
-- `sem_foto`: a mesma lista em JSON.
+| `secao` | Pasta no ZIP | Quem entra |
+|---|---|---|
+| `novos` | `1 - Novos da semana` | entrada nos últimos 7 dias (carro do registro inicial sem data do site não conta) |
+| `baixou` | `2 - Baixou o preço` | queda nos últimos 7 dias ou alerta de preço caiu aberto, com o preço atual abaixo do antigo. Tem prioridade sobre "novos" |
+| `demais` | `3 - Demais carros` | o resto |
+
+O story do pacote é o story de sempre (mesmas fotos: escolha do Editor ou a heurística),
+no preço atual. Quem baixou leva o selo **BAIXOU O PREÇO** com o preço antigo riscado e o
+novo em destaque. Carro sem foto fica em `sem_foto`.
 
 ```bash
-curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
-  https://union-automal-es.vercel.app/api/pacote-stories
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" https://union-automal-es.vercel.app/api/pacote-stories
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" -o 12.jpg https://union-automal-es.vercel.app/api/pacote-stories/12.jpg
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" https://union-automal-es.vercel.app/api/pacote-stories/whatsapp.txt
+curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" -o parte1.zip "https://union-automal-es.vercel.app/api/pacote-stories.zip?parte=1"
 ```
+
+Resposta (campos antigos continuam: `stories[]` na mesma ordem de antes, com `arquivo`,
+`preco_baixou`, `story_url`; `mensagem`; `sem_foto`):
 
 ```json
 {
-  "data": "2026-12-01",
+  "data": "2026-12-04",
   "total": 28,
-  "mensagem": "Stories da semana — 01/12/2026\n28 carros com foto\n\nPreço baixou:\n• Chevrolet Tracker 2026: R$ 129.900,00 → R$ 119.900,00\n",
-  "stories": [
-    {"ordem": 1, "id": 12, "arquivo": "01-PRECO-BAIXOU-chevrolet-tracker-2026-12.png",
-     "preco_baixou": true, "story_url": "/api/carros/12/story.png"}
+  "whatsapp": "🚗 *Estoque Union Veículos* — 04/12/2026\n\n🆕 *Novos da semana*\n• ...",
+  "secoes": [
+    {"chave": "novos", "titulo": "Novos da semana", "pasta": "1 - Novos da semana", "total": 3, "stories": [...]},
+    {"chave": "baixou", "titulo": "Baixou o preço", "pasta": "2 - Baixou o preço", "total": 10, "stories": [...]},
+    {"chave": "demais", "titulo": "Demais carros", "pasta": "3 - Demais carros", "total": 15, "stories": [...]}
   ],
-  "sem_foto": [{"id": 9, "nome": "CHERY TIGGO 7 ...", "motivo": "sem foto principal"}]
+  "stories": [
+    {"ordem": 1, "id": 23, "secao": "baixou", "pasta": "2 - Baixou o preço",
+     "arquivo": "01-PRECO-BAIXOU-jaguar-f-pace-3-0-...-2023-23.png",
+     "arquivo_pacote": "01-PRECO-BAIXOU-jaguar-f-pace-3-0-...-2023-23.jpg",
+     "preco_baixou": true, "preco_anterior_centavos": 31990000, "preco_atual_centavos": 27990000,
+     "story_url": "/api/carros/23/story.png", "story_jpg_url": "/api/pacote-stories/23.jpg"}
+  ],
+  "zip": {"stories_por_parte": 5, "partes": [{"parte": 1, "url": "/api/pacote-stories.zip?parte=1", "ids": [41, 40, 39, 23, 1]}]},
+  "sem_foto": []
 }
 ```
+
+- `GET /api/pacote-stories/{id}.jpg`: o story do pacote (JPEG 1080×1920, até ~0,85 MB). `404` se o carro não está no pacote.
+- `GET /api/pacote-stories/whatsapp.txt`: o texto para o WhatsApp — os carros nas três seções com o preço atual (queda como `de ~R$ X~ por *R$ Y*`) e o contato da loja.
+- `GET /api/pacote-stories.zip?parte=N`: ZIP com as pastas acima (`whatsapp.txt` vai na parte 1). As partes e os ids de cada uma estão em `zip.partes`.
+
+**Tamanho na Vercel.** A resposta de uma função é cortada em 4,5 MB, e o pacote inteiro
+(~40 stories) passa disso mesmo em JPEG. Por isso cada story do pacote sai em JPEG de até
+~0,85 MB e o ZIP é servido em partes de 5 stories (5 × 0,85 MB < 4,5 MB; renderizar 5 cabe com
+folga nos 300 s). Sem `parte`, a rota tenta o ZIP inteiro: funciona localmente, e na Vercel
+responde `413` em JSON se passar do limite. O painel (**Stories** no menu, `/pacote-stories`)
+mostra as três seções com miniaturas, baixa cada story, copia o texto do WhatsApp e monta o
+ZIP inteiro **no navegador**, baixando um story por vez — nenhuma resposta passa do limite.
 
 ### Arquivos
 
@@ -410,8 +567,8 @@ curl -sS -H "Authorization: Bearer $BOT_API_TOKEN" \
   "https://union-automal-es.vercel.app/api/carros/12/encarte.zip?photos=0,1"
 ```
 
-Não há ZIP de lote: a soma dos Stories estoura o limite. O bot percorre a fila e baixa um
-por um. Baixar estes arquivos **não** marca o carro como postado. Quem publica pela rota
+O ZIP de lote dos Stories é o do pacote (`/api/pacote-stories.zip?parte=N`), em partes que
+cabem no limite. Baixar estes arquivos **não** marca o carro como postado. Quem publica pela rota
 `/api/instagram/publicar` não precisa chamar `/postado` depois: o 200 já marcou. Quem posta
 na mão chama `POST .../postado` depois que o Instagram confirmar.
 

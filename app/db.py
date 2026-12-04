@@ -163,7 +163,10 @@ CREATE TABLE IF NOT EXISTS car_posts (
     posted_at   TEXT NOT NULL,            -- instante do post (America/Sao_Paulo)
     origin      TEXT NOT NULL,            -- api | painel
     ig_media_id TEXT,                     -- id da mídia na Graph API, quando publicou por aqui
-    permalink   TEXT                      -- URL do post no Instagram
+    permalink   TEXT,                     -- URL do post no Instagram
+    caption     TEXT,                     -- legenda publicada (base da legenda VENDIDO)
+    campanha    TEXT,                     -- NULL = post do próprio carro, 'baixou' = carrossel BAIXOU O PREÇO
+    sold_caption_at TEXT                  -- quando a legenda VENDIDO foi gerada/copiada no painel
 );
 CREATE INDEX IF NOT EXISTS ix_car_posts_car ON car_posts(car_id, posted_at);
 
@@ -268,6 +271,9 @@ MIGRATIONS = [
     ("car_posts", "permalink", "TEXT"),
     ("cars", "story_top", "INTEGER"),
     ("cars", "story_int", "INTEGER"),
+    ("car_posts", "caption", "TEXT"),
+    ("car_posts", "campanha", "TEXT"),
+    ("car_posts", "sold_caption_at", "TEXT"),
 ]
 
 

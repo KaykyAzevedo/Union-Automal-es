@@ -335,6 +335,28 @@ class InstagramClient:
             return link
         return None
 
+    def recent_media(self, limit: int = 200, page_size: int = 50) -> list[dict]:
+        """Só leitura: GET /{ig-user}/media com id, caption, permalink e timestamp, do mais novo
+        para o mais antigo, paginando pelo cursor `after` até `limit` itens. Não segue a URL
+        `paging.next` (ela traria o token na query)."""
+        items: list[dict] = []
+        after = None
+        while len(items) < limit:
+            params = {"fields": "id,caption,permalink,timestamp", "limit": str(min(page_size, limit - len(items)))}
+            if after:
+                params["after"] = after
+            payload = self._get(f"/{self.user_id}/media", params)
+            data = payload.get("data")
+            if not isinstance(data, list) or not data:
+                break
+            items.extend(item for item in data if isinstance(item, dict) and isinstance(item.get("id"), str))
+            paging = payload.get("paging") if isinstance(payload.get("paging"), dict) else {}
+            cursors = paging.get("cursors") if isinstance(paging.get("cursors"), dict) else {}
+            after = cursors.get("after") if paging.get("next") else None
+            if not isinstance(after, str) or not after:
+                break
+        return items[:limit]
+
     def _deadline(self) -> float:
         return self._clock() + self.poll_timeout
 

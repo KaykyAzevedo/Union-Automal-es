@@ -29,10 +29,12 @@ router = APIRouter()
 
 
 _BOT_EXACT = ("/api/fila", "/api/pacote-stories", "/api/stories-do-dia", "/api/instagram/status",
-              "/api/cron/stories-do-dia")
+              "/api/cron/stories-do-dia", "/api/instagram/preco-baixou", "/api/instagram/publicar-preco-baixou",
+              "/api/instagram/backfill-posts", "/api/pacote-stories.zip")
 _BOT_PREFIXES = ("/api/fila/", "/api/pacote-stories/", "/api/stories-do-dia/",
                  "/api/carros/", "/api/alertas-preco/", "/api/vendidos/",
-                 "/api/instagram/publicar/", "/api/stories-auto/")
+                 "/api/instagram/publicar/", "/api/stories-auto/",
+                 "/api/instagram/preco-baixou/", "/api/instagram/marcar-vendido/")
 
 
 def is_bot_api(path: str) -> bool:
@@ -176,6 +178,58 @@ def api_pacote_stories(conn=Depends(db.get_conn)):
     from .services.pack import weekly_pack
 
     return weekly_pack(conn)
+
+
+def pack_story_response(conn, car_id: int, download: bool = False) -> Response:
+    """Story do pacote (JPEG, preço atual, selo BAIXOU). 404 se o carro não está no pacote
+    (vendido, sem foto ou inexistente)."""
+    from .services.pack import pack_item, story_jpeg
+
+    item = pack_item(conn, car_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Carro fora do pacote (vendido, sem foto ou inexistente)")
+    disposition = "attachment" if download else "inline"
+    return Response(story_jpeg(conn, item), media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=120",
+        "Content-Disposition": f'{disposition}; filename="{item["arquivo_pacote"]}"',
+    })
+
+
+def pack_zip_response(conn, parte: int | None) -> Response:
+    from .services.pack import pack_zip
+
+    try:
+        data, name = pack_zip(conn, parte)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response = Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    body_limit = VERCEL_BODY_LIMIT
+    if db.is_vercel() and len(data) > body_limit:
+        return JSONResponse(
+            {"ok": False, "error": "arquivo maior que 4,5 MB, limite da Vercel. "
+             "Baixe por partes: /api/pacote-stories.zip?parte=1, 2, ... (lista em /api/pacote-stories → zip.partes)."},
+            status_code=413)
+    return response
+
+
+@router.get("/api/pacote-stories/whatsapp.txt", dependencies=[Depends(require_bot)])
+def api_pacote_whatsapp(conn=Depends(db.get_conn)):
+    from fastapi.responses import PlainTextResponse
+
+    from .services.pack import weekly_pack
+
+    return PlainTextResponse(weekly_pack(conn)["whatsapp"], media_type="text/plain; charset=utf-8")
+
+
+@router.get("/api/pacote-stories/{car_id}.jpg", dependencies=[Depends(require_bot)])
+def api_pacote_story(car_id: int, conn=Depends(db.get_conn)):
+    return pack_story_response(conn, car_id, download=True)
+
+
+@router.get("/api/pacote-stories.zip", dependencies=[Depends(require_bot)])
+def api_pacote_zip(parte: int | None = None, conn=Depends(db.get_conn)):
+    return pack_zip_response(conn, parte)
 
 
 class StoriesAutoConfigIn(BaseModel):

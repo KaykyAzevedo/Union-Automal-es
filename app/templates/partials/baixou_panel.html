@@ -1,0 +1,65 @@
+{# Carrossel BAIXOU O PREÇO: prévia (miniaturas) e publicar, perto dos alertas de preço caiu. #}
+<section class="section baixou-panel" id="baixou-panel">
+  <h2 class="section-title">Carrossel BAIXOU O PREÇO</h2>
+  <p class="muted small">Um post no feed com as maiores quedas ainda não postadas (até 10). Vendidos e quedas já postadas ficam de fora.
+    Depois de publicar, os alertas ficam com <em>preço novo postado</em>.</p>
+  <div class="actions">
+    <button type="button" class="btn btn-ghost btn-sm" id="baixou-load">Ver prévia</button>
+    <button type="button" class="btn btn-primary btn-sm" id="baixou-publish" hidden>Publicar no Feed</button>
+  </div>
+  <p class="ig-row-status" id="baixou-status" hidden></p>
+  <div class="baixou-grid" id="baixou-grid"></div>
+  <details id="baixou-caption-box" hidden><summary class="small">Legenda</summary>
+    <textarea class="input caption-box" rows="10" id="baixou-caption" readonly></textarea></details>
+</section>
+<script>
+  (function () {
+    var load = document.getElementById('baixou-load');
+    var pub = document.getElementById('baixou-publish');
+    var grid = document.getElementById('baixou-grid');
+    var status = document.getElementById('baixou-status');
+    var capBox = document.getElementById('baixou-caption-box');
+    var cap = document.getElementById('baixou-caption');
+    var chosen = [];
+    function say(text, kind) { status.hidden = false; status.className = 'ig-row-status' + (kind ? ' is-' + kind : ''); status.textContent = text; }
+    function brl(c) { return 'R$ ' + Math.floor(c / 100).toLocaleString('pt-BR'); }
+    function render(data) {
+      grid.innerHTML = ''; chosen = [];
+      (data.slides || []).forEach(function (s) {
+        chosen.push(s.carro_id);
+        var fig = document.createElement('figure');
+        fig.className = 'baixou-thumb';
+        var img = document.createElement('img');
+        img.loading = 'lazy'; img.alt = s.titulo; img.src = s.preview_url;
+        var cap2 = document.createElement('figcaption');
+        cap2.className = 'small';
+        cap2.textContent = s.ordem + '. ' + s.titulo + ' — de ' + brl(s.preco_anterior_centavos) + ' por ' + brl(s.preco_novo_centavos);
+        fig.appendChild(img); fig.appendChild(cap2); grid.appendChild(fig);
+      });
+      cap.value = data.legenda || '';
+      capBox.hidden = !data.legenda;
+      pub.hidden = !chosen.length;
+      say(chosen.length ? chosen.length + ' carro(s) de ' + data.total_candidatos + ' com queda aberta.' : 'Nenhuma queda de preço esperando post.', chosen.length ? '' : 'ok');
+    }
+    load.addEventListener('click', function () {
+      say('Carregando…');
+      fetch('/instagram/preco-baixou').then(function (r) { return r.json(); }).then(render)
+        .catch(function () { say('Falha ao carregar a prévia.', 'error'); });
+    });
+    pub.addEventListener('click', function () {
+      if (!chosen.length) return;
+      if (!confirm('Isso vai publicar de verdade no @union_veiculos um ' + (chosen.length > 1 ? 'carrossel com ' + chosen.length + ' carros' : 'post') + ' BAIXOU O PREÇO. Continuar?')) return;
+      pub.disabled = true; say('Publicando… pode levar alguns minutos.');
+      fetch('/instagram/publicar-preco-baixou', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fotos: chosen })
+      }).then(function (r) { return r.json().then(function (d) { return [r.status, d]; }); })
+        .then(function (res) {
+          var d = res[1];
+          if (res[0] === 200 && d.postado) {
+            say('Publicado! ' + (d.permalink || ''), 'ok');
+            pub.hidden = true;
+          } else { say((d && (d.detail || d.error)) || ('Erro ' + res[0]), 'error'); pub.disabled = false; }
+        }).catch(function () { say('Falha de rede. Confira o perfil antes de tentar de novo.', 'error'); pub.disabled = false; });
+    });
+  })();
+</script>

@@ -76,6 +76,10 @@ def _story_payload(car_id: int, photos: str, price: str, adj_top: str, adj_int: 
     return f"v1\nstory\n{car_id}\n{photos}\n{price}\n{adj_top}\n{adj_int}\n{exp}"
 
 
+def _baixou_payload(car_id: int, old: str, new: str, exp: int) -> str:
+    return f"v1\nbaixou\n{car_id}\n{old}\n{new}\n{exp}"
+
+
 def _sig_ok(secret: str, payload: str, sig: str | None) -> bool:
     if not isinstance(sig, str) or len(sig) != 64:
         return False
@@ -108,6 +112,21 @@ def story_link_ok(car_id: int, photos: str, price: str, adj_top: str, adj_int: s
     if not _exp_ok(exp, now):
         return False
     return _sig_ok(secret, _story_payload(car_id, photos, price, adj_top, adj_int, exp), sig)
+
+
+def baixou_link_ok(car_id: int, old: str, new: str, exp: int, sig: str | None, *, secret: str,
+                   now: float | None = None) -> bool:
+    if not _exp_ok(exp, now):
+        return False
+    return _sig_ok(secret, _baixou_payload(car_id, old, new, exp), sig)
+
+
+def baixou_image_url(base: str, secret: str, car_id: int, old_cents: int, new_cents: int, exp: int) -> str:
+    """Slide BAIXOU O PREÇO: os dois preços vão assinados na URL (a Meta baixa exatamente o planejado)."""
+    old, new = str(old_cents), str(new_cents)
+    payload = _baixou_payload(car_id, old, new, exp)
+    query = _query({"exp": str(exp), "old": old, "new": new}, secret, payload)
+    return f"{base}/api/instagram/midia/baixou/{car_id}.jpg?{query}"
 
 
 def _query(pairs: dict[str, str], secret: str, payload: str) -> str:
@@ -515,12 +534,21 @@ def _definitely_refused(exc: Exception) -> bool:
 
 
 def _graph_publish(conn, car_id: int, kind: str, image_urls: list[str], caption: str | None, *,
-                   story: bool, slide_count: int, origin: str):
+                   story: bool, slide_count: int, origin: str, record=None):
     """Cota → container(s) prontos → media_publish → grava car_posts NA HORA → permalink.
 
     Devolve (registro, media_id, permalink, tempos). Erro antes do media_publish: PublishBlocked
-    (nada foi postado). Erro no media_publish que pode ter postado, ou na gravação: _Ambiguous."""
+    (nada foi postado). Erro no media_publish que pode ter postado, ou na gravação: _Ambiguous.
+
+    `record(media_id)` grava o post e devolve a lista de linhas de car_posts (dicts com "id"),
+    ou None se o carro sumiu. Padrão: uma linha do carro `car_id`, com a legenda publicada.
+    O carrossel BAIXOU O PREÇO passa o seu (uma linha por carro do carrossel)."""
     from .bot import record_ig_post
+
+    if record is None:
+        def record(media_id: str):
+            saved = record_ig_post(conn, car_id, kind, media_id, None, origin=origin, caption=caption)
+            return None if saved is None else [saved]
 
     timings: dict = {}
     try:
@@ -549,15 +577,17 @@ def _graph_publish(conn, car_id: int, kind: str, image_urls: list[str], caption:
                     502, f"{exc}. O post pode ter saído: confira o perfil antes de tentar de novo.",
                     carro_id=car_id, tipo=kind, em_andamento=True)) from None
             try:
-                saved = record_ig_post(conn, car_id, kind, media_id, None, origin=origin)
+                rows = record(media_id)
             except Exception:
                 log.exception("instagram car=%s tipo=%s media=%s publicado, mas não gravou", car_id, kind, media_id)
                 raise _Ambiguous(PublishBlocked(
                     500, f"publicado no Instagram (mídia {media_id}), mas não consegui gravar no painel",
                     carro_id=car_id, tipo=kind, ig_media_id=media_id)) from None
-            if saved is None:
+            if not rows:
                 raise _Ambiguous(PublishBlocked(
                     404, "Carro não encontrado", carro_id=car_id, tipo=kind, ig_media_id=media_id))
+            saved = rows[0]
+            # GET /{media-id}?fields=permalink: falha vira None (o post já existe, não levanta)
             permalink = client.permalink(media_id)
     except (PublishBlocked, _Ambiguous):
         raise
@@ -568,9 +598,10 @@ def _graph_publish(conn, car_id: int, kind: str, image_urls: list[str], caption:
         log.warning("instagram recusou car=%s tipo=%s: %s", car_id, kind, exc)
         raise PublishBlocked(502, str(exc)) from None
     if permalink is not None:
-        conn.execute("UPDATE car_posts SET permalink = ? WHERE id = ?", (permalink, saved["id"]))
+        for row in rows:
+            conn.execute("UPDATE car_posts SET permalink = ? WHERE id = ?", (permalink, row["id"]))
+            row["permalink"] = permalink
         conn.commit()
-        saved["permalink"] = permalink
     return saved, media_id, permalink, timings
 
 

@@ -1360,3 +1360,16 @@ details[open] > .picker-summary::after { content: "\25B4"; }
   .batch-thumb img { height: 72px; }
   .picker-check { width: 30px; height: 30px; }
 }
+
+/* ---- legenda VENDIDO, BAIXOU O PREÇO e pacote de stories ---- */
+.quick-links { display: flex; flex-wrap: wrap; gap: 8px; margin: -12px 0 24px; }
+.sold-caption-list { display: flex; flex-direction: column; gap: 14px; }
+.sold-caption { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.sold-caption-head { display: flex; gap: 14px; align-items: flex-start; }
+.caption-box { width: 100%; font-family: inherit; font-size: 14px; line-height: 1.45; resize: vertical; min-height: 120px; }
+.baixou-grid, .story-grid { display: grid; gap: 12px; margin-top: 12px; }
+.baixou-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+.story-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.baixou-thumb, .story-thumb { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.baixou-thumb img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; border-radius: var(--radius-sm); background: var(--surface-2); }
+.story-thumb img { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: var(--radius-sm); background: var(--surface-2); }

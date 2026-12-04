@@ -36,6 +36,7 @@
         <a href="/" class="{{ 'active' if path == '/' }}">Painel</a>
         <a href="/cars" class="{{ 'active' if path.startswith('/cars') }}">Estoque</a>
         <a href="/editor" class="{{ 'active' if path.startswith('/editor') }}">Editor</a>
+        <a href="/pacote-stories" class="{{ 'active' if path.startswith('/pacote-stories') }}">Stories</a>
         {% endif %}
         {% set in_sales = path.startswith('/equipe/vendas') %}
         {% set in_customers = path.startswith('/equipe/clientes') %}
